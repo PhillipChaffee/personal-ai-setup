@@ -126,7 +126,7 @@ Run this block together **on the brain**. A mismatch or an existing setup direct
 (
   set -eu
   cd "$HOME"
-  echo '7be59e0f3ac0028063a2aa7ccd5f4626df5bd20f85991f3fa70cfb4b19ef87a2  brain-v1.tar.gz' | sha256sum --check -
+  echo '7da788a5cb86b39353c3f8d830c14e24e8c6e36f1242107fed290fe8a21d7eb6  brain-v1.tar.gz' | sha256sum --check -
   mkdir -m 700 personal-ai-setup
   tar --no-same-owner -xzf brain-v1.tar.gz -C personal-ai-setup
 )

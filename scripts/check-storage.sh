@@ -22,8 +22,9 @@ root=$(findmnt -nro MAJ:MIN --target /)
 [[ $root =~ ^[0-9]+:[0-9]+$ ]] || fail "cannot identify the root disk"
 require_luks "/dev/block/$root"
 
-# Reject an unencrypted volume hiding anywhere beneath a protected path.
-mounts=$(findmnt -rn -o TARGET,FSTYPE,MAJ:MIN)
+# Inspect the host mount table. systemd adds a private self-bind for
+# ReadWritePaths=/data/goose even when it lives directly on encrypted root.
+mounts=$(findmnt --task 1 -rn -o TARGET,FSTYPE,MAJ:MIN)
 while read -r path fs device; do
   case "$path" in
     /data|/data/*) fail "/data must be a directory on the encrypted root disk" ;;
