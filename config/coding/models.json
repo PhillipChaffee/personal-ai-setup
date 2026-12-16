@@ -1,0 +1,17 @@
+{
+  "providers": {
+    "together": {
+      "baseUrl": "https://api.together.xyz/v1",
+      "api": "openai-completions",
+      "apiKey": "$TOGETHER_API_KEY",
+      "models": [
+        {
+          "id": "zai-org/GLM-5.3-Flash",
+          "name": "GLM 5.3 Flash",
+          "contextWindow": 1048576,
+          "maxTokens": 16384
+        }
+      ]
+    }
+  }
+}

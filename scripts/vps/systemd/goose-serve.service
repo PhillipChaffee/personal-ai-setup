@@ -1,71 +1,29 @@
-# goose-serve.service — the always-on brain: `goose serve` (ACP server for
-# Desktop clients).
-# Installed to /etc/systemd/system/ by scripts/vps/deploy-vps.sh.
-#
-# Binding mechanism: docs/security.md requires the listener to exist on the
-# tailnet interface ONLY — never 0.0.0.0 — so even a misconfigured firewall
-# cannot expose it. systemd cannot resolve the Tailscale IP in a plain
-# ExecStart=, so a one-line bash wrapper asks tailscaled for it at start time
-# (`tailscale ip -4` is read-only and works unprivileged). If tailscaled has
-# no IPv4 yet, the wrapper exits nonzero and Restart=always/RestartSec=5
-# retries every 5 s — that IS the "wait for the tailnet" logic; no extra
-# helper needed. (Binding 0.0.0.0 behind ufw + the Hetzner firewall would
-# also work, but was rejected: it makes safety depend on two firewalls
-# staying correct instead of on the socket never existing publicly.)
-
 [Unit]
-Description=goose serve (personal AI brain: ACP server)
-Wants=network-online.target
-After=network-online.target tailscaled.service
-# /data (LUKS volume) holds secrets.env and goose's whole path root. After a
-# reboot it is deliberately absent until scripts/vps/luks-unlock.sh runs —
-# this line keeps the unit down rather than starting against an empty /data.
-RequiresMountsFor=/data
+Description=Goose Desktop private backend
+Wants=tailscaled.service network-online.target
+After=tailscaled.service network-online.target
 
 [Service]
-User=agent
-# The brain's entire secret store: GOOSE_SERVER__SECRET_KEY, provider API
-# keys — all injected from the encrypted volume, nowhere else.
-EnvironmentFile=/data/secrets.env
-WorkingDirectory=/home/agent
-# goose spawns MCP servers as children: npx (todoist/playwright-style servers)
-# in /usr/bin.
-Environment=PATH=/home/agent/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-# Headless server — no Secret Service keyring exists, so goose falls back to
-# a plaintext <config_dir>/secrets.yaml (mode 0600) for anything it is asked
-# to store. That fallback used to be the thing to fear; GOOSE_PATH_ROOT below
-# is what defused it.
-Environment=GOOSE_DISABLE_KEYRING=1
-# Relocates goose's config/, data/ AND state/ under one absolute root
-# (verified against goose 1.46.0). All three matter and they default to three
-# different places on the UNencrypted root disk:
-#   config/  config.yaml, .goosehints, memory/, secrets.yaml
-#   data/    sessions.db — the entire chat history
-#   state/   logs/llm_request.*.jsonl — the RAW request and response bodies
-#            exchanged with inference providers (whole emails)
-# Only data/ was on /data before this line existed; docs/privacy.md's claim
-# that the root disk holds nothing sensitive was false until it did.
-#
-# The consequence for secrets: with the config dir on the LUKS volume,
-# secrets.yaml is now an ACCEPTABLE place for a credential rather than a leak
-# — and it is the mechanism per-connector `envKeys` are resolved through, so a
-# secret typed in an interactive client (config/upsert with is_secret) has somewhere
-# encrypted to land. EnvironmentFile stays the store for stack-wide keys;
-# secrets.yaml is the store for per-extension ones, which is what keeps one
-# connector's credential out of every other connector's environment
-# (goose does no env_clear — see config/connectors/README.md).
+User=goosehub
+Group=goosehub
+WorkingDirectory=/data/goose
+Environment=HOME=/data/goose
 Environment=GOOSE_PATH_ROOT=/data/goose
-# Belt and braces with RequiresMountsFor: refuse to start over a stale,
-# unmounted /data directory.
-ExecStartPre=/usr/bin/mountpoint -q /data
-# --tls: a self-signed cert goose generates; clients (Goose Desktop) pin its
-# SHA-256 fingerprint on first connect. No LE/cert-renew machinery any more —
-# the phone client it existed for is gone (2026-09-23).
-ExecStart=/bin/bash -o pipefail -c 'TS_IP="$$(/usr/bin/tailscale ip -4 | head -n1)"; [ -n "$$TS_IP" ] || { echo "goose-serve: no Tailscale IPv4 yet, retrying" >&2; exit 1; }; exec /home/agent/.local/bin/goose serve --host "$$TS_IP" --port 3284 --platform desktop --tls'
+Environment=GOOSE_DISABLE_KEYRING=1
+EnvironmentFile=/etc/personal-ai/provider.env
+EnvironmentFile=/etc/personal-ai/pairing.env
+ExecStartPre=+/usr/local/libexec/personal-ai-storage
+ExecStart=/bin/bash -ec 'ip="$$(/usr/bin/tailscale ip -4 | head -n1)"; test -n "$$ip"; exec /usr/local/bin/goose serve --platform desktop --host "$$ip" --port 3284 --tls'
 Restart=always
-RestartSec=5
-NoNewPrivileges=true
+RestartSec=5s
+UMask=0077
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/data/goose
+InaccessiblePaths=-/data/herdr
 PrivateTmp=true
+NoNewPrivileges=true
+LimitCORE=0
 
 [Install]
 WantedBy=multi-user.target

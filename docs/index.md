@@ -3,21 +3,14 @@ title: personal-ai-setup
 permalink: /
 ---
 
-# personal-ai-setup
+# Personal AI setup
 
-A self-owned personal AI, built from open-source parts and pay-as-you-go
-inference: one [Goose](https://github.com/aaif-goose/goose) agent with one
-shared conversation history runs 24/7 on a small hardened VPS; your laptop is
-a thin client to it; and sensitive data only ever
-reaches zero-data-retention inference endpoints.
+Connect Goose Desktop on a Mac to a private Ubuntu machine over Tailscale. The encrypted brain keeps chat history and uses Together AI for inference.
 
-**Everything lives in the GitHub repository — start there:**
+- [Set up Goose Desktop and the brain](setup.md)
+- [Add remote coding with OpenCode and Pi](coding-agents.md)
+- [Review storage and recovery](security.md)
+- [Run the acceptance tests](acceptance.md)
+- [Privacy policy for earlier Google OAuth installations](app-privacy-policy.md)
 
-- **[The repository & README](https://github.com/PhillipChaffee/personal-ai-setup)** — what you get, prerequisites, costs (~$50–75/mo), and the quickstart
-- [Setup runbooks](setup/00-overview.md) — from an empty Mac to a deployed brain
-- [Model routing](model-routing.md) & [data-classification rules](privacy.md) — which model handles which job, and the hard privacy rules that bound it
-- [Privacy policy](app-privacy-policy.md) — for the self-created Google OAuth app each instance uses
-- [Security model](security.md) · [Troubleshooting](troubleshooting.md) · [Roadmap](roadmap.md)
-
-Licensed [MIT](https://github.com/PhillipChaffee/personal-ai-setup/blob/main/LICENSE).
-Built for one person to rebuild for themselves.
+[Source and license](https://github.com/PhillipChaffee/personal-ai-setup)

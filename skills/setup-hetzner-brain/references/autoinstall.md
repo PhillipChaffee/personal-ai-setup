@@ -1,0 +1,80 @@
+# Ubuntu installation and recovery
+
+## Fresh v2 server
+
+The CLI sends a self-contained, public [Autoinstall profile](https://canonical-subiquity.readthedocs-hosted.com/en/latest/tutorial/providing-autoinstall.html) when creating the powered-off VM. It attaches the Ubuntu 24.04 Server ISO and checks the firewall before boot. Availability of the Hetzner metadata source in the live installer still needs a live test.
+
+1. Ask the owner to open the matching Hetzner web console. Select **Try or Install Ubuntu Server** if needed. Expect Ubuntu to skip to storage and administrator setup. If it presents a full manual setup, pause before disk writes and use the existing server path below.
+2. Confirm the **new, empty built-in disk** matches the approved server and capacity. Reject extra disks or unexpected data. Have the owner choose the whole disk, LVM and **Encrypt the LVM group with LUKS**. Verify `/` is inside LUKS before approving the erase. Small boot partitions remain outside. The owner enters a private passphrase and stores a recovery copy off-server.
+3. On the identity screen set hostname `ai-brain` and create an administrator such as `brainadmin`. The owner chooses a private login password. Keep the web console open. No public SSH server is needed.
+4. Ubuntu checks the target's encrypted backing and installs the packaged files into `/opt/brain-setup`. Wait for installation success. At **Reboot Now** or the remove-media prompt, use the guarded ejection step in [the skill](../SKILL.md). The owner finishes the reboot and unlocks the disk.
+5. On the first console, wait for the Tailscale link. Open it privately and approve the correct device. Enter the Together project key at the hidden prompt. Wait for the private URL, SHA-256 fingerprint and **Goose server checks passed**. Never paste keys, sign-in links or screenshots into chat. Press Enter to return to login.
+
+## Existing server delivery
+
+An earlier purchase cannot receive new creation data in place. Match the saved ID and label. Never use a rebuild or a second purchase to deliver the installer.
+
+### Recovery from v2 creation data
+
+Use this on the brain only when a v2 purchase booted the ordinary installer, the owner completed a fresh encrypted Ubuntu install, and `/opt/brain-setup` is absent. To finish Ubuntu manually, follow storage and account steps 2–4 above. No public hosting or Mac transfer is needed if the original v2 data is available.
+
+Set `PROFILE_SHA` from the **saved purchase quote**, never from the download. Read only this server's public setup profile using [Hetzner's metadata source](https://github.com/canonical/cloud-init/blob/main/cloudinit/sources/DataSourceHetzner.py). Run this block together in the private Ubuntu console. Stop on any error. Do not print metadata.
+
+```bash
+(
+  set -eu
+  cd "$(mktemp -d)"
+  curl -q -fsS --noproxy '*' --max-time 10 http://169.254.169.254/hetzner/v1/userdata -o profile
+  printf '%s  profile\n' "$PROFILE_SHA" | sha256sum --check -
+  python3 -c 'import json,sys
+with open("profile") as f:
+    next(f)
+    sys.stdout.write(json.load(f)["autoinstall"]["late-commands"][0][2])' > brain-v2.sh
+  sudo bash brain-v2.sh --installed
+)
+```
+
+### Earlier purchase or missing creation data
+
+If a trusted public HTTPS release exists, set `BASE_URL` to its **immutable version directory** ending in a slash. From the remote runner verify the exact bytes against this copy of the skill before using them.
+
+```bash
+python3 scripts/autoinstall.py verify "$BASE_URL"
+```
+
+- **Installer waiting, no disk writes yet.** With permission to restart the installer, return to the ISO boot menu. Press `e`, append the printed `ds=nocloud-net\;s=…` argument to the `linux` line before `---` and boot with Ctrl+X. Preserve the escaped semicolon and trailing slash. Keep disk confirmation enabled. Continue at the storage and identity screens. If those screens do not appear as expected, stop. The [NoCloud source](https://docs.cloud-init.io/en/latest/reference/datasources/nocloud.html) needs both `user-data` and `meta-data`. HTTPS hosting must remain trusted through boot.
+- **Fresh encrypted Ubuntu already installed, no brain files yet.** Skip the ISO. In a private console set `BASE_URL` to that same directory and `EXPECTED` to the verified `brain-v2.sh` SHA-256 from the runner. Use this only on a clean Ubuntu 24.04 x86-64 host after confirming LUKS. The script configures the host firewall. Run it from the console, never over public SSH.
+
+```bash
+(
+  set -eu
+  dir=$(mktemp -d)
+  cd "$dir"
+  curl -q -fsSL --proto '=https' --proto-redir '=https' "${BASE_URL}brain-v2.sh" -o brain-v2.sh
+  printf '%s  brain-v2.sh\n' "$EXPECTED" | sha256sum --check -
+  sudo bash brain-v2.sh --installed
+)
+```
+
+If no trusted release exists, an authorized remote runner on the same tailnet can transfer the exported `brain-v2.sh` after encrypted Ubuntu is installed. Use [verified SSH delivery](console.md) with that filename and its own SHA-256. If neither route is available, report the blocker. Never silently fall back to the owner's computer.
+
+## Resume after an interruption
+
+| What happened | What to do |
+| --- | --- |
+| Disk is locked | Unlock in Hetzner Console. Tailscale starts afterward. |
+| Setup stopped or timed out | Log in privately. From `/opt/brain-setup` run `sudo bash scripts/first-boot.sh`. The service allows 30 minutes and Tailscale login allows 10. |
+| Login appears without setup | Check `sudo systemctl is-active brain-setup.service` and `sudo test -f /opt/brain-setup/.complete`. Never launch a second copy during setup. If no files were staged, use the encrypted Ubuntu path above. |
+| Goose already installed | Use `sudo bash /opt/brain-setup/scripts/check-brain.sh`. Inspect `sudo ss -ltnp` privately. Goose must listen only on the verified tailnet IPv4 address on port 3284. |
+| Bad storage, missing pairing file or unknown existing data | Stop, preserve data and investigate privately. Never generate a replacement pairing key to work around the failure. |
+
+## Preparing a release
+
+Only a maintainer preparing a release needs this step. On the runner, export to a **new** directory, verify the checksums and test the files before publication.
+
+```bash
+python3 scripts/autoinstall.py export brain-release-v2
+(cd brain-release-v2 && sha256sum --check SHA256SUMS)
+```
+
+The release contains public `user-data`, `meta-data`, `brain-v2.sh` and `SHA256SUMS`. The script embeds the original checksum-verified Goose installer. Keep these files together under an immutable release tag. Publishing requires separate authorization. A local export is not a URL.

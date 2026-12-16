@@ -1,0 +1,120 @@
+# Manual fallback and remote TLS verification
+
+Use [Autoinstall](autoinstall.md) first. For a v2 installation skip directly to section 5. Sections 1–4 are an opt-in fallback for the original manual path only. Never repeat an installation step on an existing system. The v1 path uses `~/personal-ai-setup` in place of `/opt/brain-setup`.
+
+Guide the owner one checkpoint at a time. Use the Hetzner web console for the new server ID. Keep it open through verification. Commands here run **on the brain** as `brainadmin` unless marked runner. Stop on errors.
+
+## 1. Encrypt the new disk
+
+1. Match the project, numeric server ID, installed ISO and disk size to the approved purchase. Confirm the owner sees the Ubuntu Server 24.04 amd64 installer and approves erasing **this fresh built-in disk**. Stop for existing data, extra disks, a different boot screen or any uncertainty.
+2. In Guided storage, choose the whole disk, LVM and **Encrypt the LVM group with LUKS**. Verify `/` will be inside LUKS. Small boot partitions remain outside. The owner enters a unique passphrase privately, checks the keyboard layout and stores a recovery copy off-server.
+3. Use hostname `ai-brain` and an administrator such as `brainadmin`. Select OpenSSH server for private SSH delivery. No SSH key from the temporary cloud image survives this install.
+4. When Ubuntu asks to remove the installation medium, eject the ISO in Hetzner and reboot. The owner unlocks the disk in the console now and after every server reboot. Networking starts after unlock.
+5. Log in, check `lsblk -f` and `findmnt /`. Require one encrypted root disk before proceeding. Never rerun the installer on resume.
+
+## 2. Join Tailscale
+
+Have the owner restrict tailnet access first. Only approved devices should reach TCP 3284 and only authorized administrators or a temporary runner should reach TCP 22. Review existing broad grants. Never rewrite a shared tailnet policy. The host firewall alone cannot enforce identity.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y curl ca-certificates jq openssl ufw
+curl -q -fsS --proto '=https' https://tailscale.com/install.sh -o tailscale-install.sh
+less tailscale-install.sh
+```
+
+After reviewing the [official Linux installer](https://tailscale.com/download/linux), run the following. Omit the port 22 rule for console-only access.
+
+```bash
+sudo sh tailscale-install.sh
+sudo ufw default deny incoming
+sudo ufw allow in on tailscale0 to any port 22 proto tcp
+sudo ufw allow in on tailscale0 to any port 3284 proto tcp
+sudo ufw enable
+sudo tailscale up --hostname=ai-brain --ssh=false
+tailscale ip -4
+sudo ufw status
+```
+
+The owner opens the displayed sign-in URL privately and approves the correct machine. Verify the address in the tailnet device list. Keep Tailscale SSH disabled. For retries check `tailscale status` privately first. Reuse a healthy connection.
+
+## 3. Deliver the archive
+
+Use the route agreed before purchase. Transfer only `assets/brain-v1.tar.gz`. Keep the Hetzner project token on the runner.
+
+### OpenSSH over the tailnet
+
+In the console verify the authorized runner's **public** key fingerprint with the owner. If needed, append only that public key to `~/.ssh/authorized_keys` for the administrator with directory mode 700 and file mode 600. Obtain the server fingerprint with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+
+**Remote runner** — set `BRAIN_IP` to the verified Tailscale IPv4 address. Unlock the temporary identity in the owner's private runner session if needed. Compare the first connection prompt to the console fingerprint before accepting. Stop on a mismatch. Use an approved key already available to the runner. Never disable host checking or forward an SSH agent.
+
+```bash
+(
+  set -eu
+  target="brainadmin@$BRAIN_IP"
+  name=$(ssh -o HostKeyAlgorithms=ssh-ed25519 -o ForwardAgent=no \
+    -o PreferredAuthentications=publickey "$target" hostname)
+  [[ "$name" == ai-brain ]]
+  scp -o PreferredAuthentications=publickey -o ForwardAgent=no \
+    -o HostKeyAlgorithms=ssh-ed25519 -o StrictHostKeyChecking=yes \
+    assets/brain-v1.tar.gz "$target:brain-v1.tar.gz"
+)
+```
+
+After verifying a second key-only login, use the console to harden this fresh host. Stop if the target file already exists and compare it privately.
+
+```bash
+printf '%s\n' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'PermitRootLogin no' |
+  sudo tee /etc/ssh/sshd_config.d/00-brain.conf >/dev/null
+sudo sshd -t && sudo systemctl reload ssh
+```
+
+### Console-only delivery
+
+The owner needs a trusted, already hosted HTTPS copy of the exact archive. Set `BUNDLE_URL` to that verified public artifact URL. Never upload files, invent a release URL or open public SSH. If no copy exists, use an authorized tailnet runner.
+
+```bash
+cd "$HOME" && curl -q -fsSL --proto '=https' --proto-redir '=https' "$BUNDLE_URL" -o brain-v1.tar.gz
+```
+
+### Verify before extraction
+
+Run this block together **on the brain**. A mismatch or an existing setup directory stops extraction. For a retry, inspect the existing directory and reuse only the previously verified installation.
+
+```bash
+(
+  set -eu
+  cd "$HOME"
+  echo '7b14bee06385eed5031772131d3c8407f29bc83dea465d43beed980e25b29482  brain-v1.tar.gz' | sha256sum --check -
+  mkdir -m 700 personal-ai-setup
+  tar --no-same-owner -xzf brain-v1.tar.gz -C personal-ai-setup
+)
+```
+
+## 4. Install Goose
+
+The owner runs this in the **private console**, outside agent recordings. Use the hidden prompt for the Together project key. Stop on a failed storage check. Never recreate a missing pairing file on an existing installation.
+
+```bash
+cd "$HOME/personal-ai-setup" &&
+  sudo bash scripts/check-storage.sh &&
+  sudo bash scripts/setup-brain.sh
+```
+
+Installation includes the authenticated server check. Share only the private URL, certificate fingerprint and check results. After an interruption, check `sudo bash scripts/check-brain.sh` from that directory first. Repeat setup only for this verified target when needed, with the owner's agreement to restart Goose.
+
+## 5. Verify the private connection
+
+On an authorized **remote Linux runner** with permission for TCP 3284, set `BRAIN_IP` to the verified tailnet address and `FINGERPRINT` to the exact colon-separated SHA-256 hex value printed after `=` on the console. This check sends no credentials. A mismatch or timeout blocks remote verification. If the runner only has permission for SSH, report this check as skipped and keep the policy unchanged.
+
+```bash
+(
+  set -euo pipefail
+  observed=$(timeout 12 openssl s_client -connect "$BRAIN_IP:3284" </dev/null 2>/dev/null |
+    openssl x509 -noout -fingerprint -sha256)
+  [[ -n "$FINGERPRINT" && "$observed" == *"=$FINGERPRINT" ]]
+  echo 'Private TLS certificate matched.'
+)
+```
+
+If SSH was temporary, remove only the added runner key and revoke its temporary tailnet access after handoff. Keep the owner's recovery access intact.

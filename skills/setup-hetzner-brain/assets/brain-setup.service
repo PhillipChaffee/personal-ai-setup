@@ -1,0 +1,20 @@
+[Unit]
+Description=Finish the encrypted Goose brain on the private console
+Wants=network-online.target
+After=network-online.target systemd-user-sessions.service
+Before=getty@tty1.service
+ConditionPathExists=!/opt/brain-setup/.complete
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/brain-setup/scripts/first-boot.sh
+TimeoutStartSec=30min
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
