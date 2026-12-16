@@ -44,6 +44,21 @@ class AutoInstall(SkillTest):
         code, _ = self.run_cli(sys.executable, "-B", self.generator, "export", self.release)
         self.assertNotEqual(code, 0, "Never overwrite an earlier export")
 
+    def test_installer_skips_optional_translations_during_mirror_sync(self):
+        cfg = self.generate()
+        conf = cfg.get("apt", {}).get("conf", "")
+        self.assertIn('Acquire::Languages "none";', conf)
+        self.assertIn('Acquire::Retries "3";', conf)
+        self.assertEqual(cfg.get("updates", "security"), "security")
+        if shutil.which("apt-config"):
+            path = self.dir / "apt.conf"
+            path.write_text(conf)
+            code, out = self.run_cli("apt-config", "-c", path, "dump")
+            self.assertEqual(code, 0, out)
+            languages = [line for line in out.splitlines() if line.startswith("Acquire::Languages::")]
+            self.assertEqual(languages, ['Acquire::Languages:: "none";'])
+            self.assertIn('Acquire::Retries "3";', out.splitlines())
+
     def test_mac_key_is_public_only_and_disables_password_login(self):
         public = self.dir / "mac.pub"
         self.env["BRAIN_SSH_PUB"] = str(public)

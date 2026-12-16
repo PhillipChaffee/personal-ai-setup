@@ -52,6 +52,7 @@ def release():
     profile = {
         "version": 1,
         "interactive-sections": ["storage", "identity"],
+        "apt": {"conf": 'Acquire::Languages "none";\nAcquire::Retries "3";\n'},
         "ssh": {"install-server": bool(key_data), "allow-pw": False,
                 "authorized-keys": [key_data] if key_data else []},
         "late-commands": [["bash", "-c", script, "brain-v2", "--installer"]],

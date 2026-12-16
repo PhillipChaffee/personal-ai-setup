@@ -12,6 +12,12 @@ The [Ubuntu installer](https://canonical-subiquity.readthedocs-hosted.com/en/lat
 4. Ubuntu checks the target's encrypted backing and installs the packaged files into `/opt/brain-setup`. Wait for installation success. At **Reboot Now** or the remove-media prompt, use the guarded ejection step in [the skill](../SKILL.md). The owner finishes the reboot and unlocks the disk.
 5. On the first console, wait for the Tailscale link. Open it privately and approve the correct device. Enter the Together project key at the hidden prompt. Wait for the private URL, SHA-256 fingerprint and **Goose server checks passed**. Never paste keys, sign-in links or screenshots into chat. Press Enter to return to login.
 
+## Package mirror errors
+
+The profile uses [curtin's APT configuration](https://curtin.readthedocs.io/en/latest/topics/apt_source.html) to skip optional package description translations and retry transient downloads three times. Keep security updates and signature and hash checks enabled.
+
+If Ubuntu reports an unexpected file size or hash mismatch before installation succeeds, keep the ISO attached. Record only the failed index and stage. A mirror can be mid-sync. Wait for it to settle. An incomplete target is unsafe for metadata recovery. After disk writes, never rerun load or restart partitioning. Preserve the disk for diagnosis. For an authorized disposable trial only, clean up, verify inventory and start a fresh approved deployment.
+
 ## Existing server delivery
 
 An earlier purchase cannot receive new creation data in place. Match the saved ID and label. Never use a rebuild or a second purchase to deliver the installer.
