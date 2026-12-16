@@ -471,6 +471,25 @@ fi
                        "PreferredAuthentications=publickey", "brainadmin@100.64.1.1"]:
             self.assertIn(option, login)
 
+        self.assertNotIn("-t", login.split())
+        resume = "sudo bash /opt/brain-setup/scripts/first-boot.sh"
+        code, out = self.run_cli(*command, "--tty", "100.64.1.1", pin, resume)
+        self.assertEqual(code, 0, out)
+        tty = (self.dir / "login").read_text()
+        self.assertIn("-t", tty.split())
+        self.assertIn("StrictHostKeyChecking=yes", tty)
+        self.assertIn("ForwardAgent=no", tty)
+        self.assertTrue(tty.strip().endswith(resume))
+
+        scanner = self.dir / "ssh-keyscan"
+        record = f'echo "$5 ssh-ed25519 {key}"\n'
+        for output, allowed in [(record * 2, False), ('echo "# $5:22 SSH-2.0-OpenSSH"\n' + record, True)]:
+            (self.dir / "login").unlink(missing_ok=True)
+            scanner.write_text("#!/bin/sh\n" + output)
+            code, out = self.run_cli(*command, "100.64.1.1", pin)
+            self.assertEqual(code == 0, allowed, out)
+            self.assertEqual((self.dir / "login").exists(), allowed)
+
     def test_delivery_stops_on_wrong_host_or_failed_login(self):
         guide = (SKILL / "references/console.md").read_text()
         snippet = next(b for b in re.findall(r'```bash\n(.*?)```', guide, re.S)

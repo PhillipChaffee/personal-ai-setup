@@ -15,6 +15,36 @@ python3 scripts/mac_ssh.py "$BRAIN_IP" "$SSH_PIN" 'systemctl is-active brain-ssh
 
 Require hostname ai-brain and listeners on the verified Tailscale IPv4 only for 22 and 3284. The helper pins the host for each invocation and uses the Mac's default identity or agent without forwarding it. Never accept a mismatch. Run section 5 with the separate TLS fingerprint. Check public IPv4 and IPv6 externally for both ports. Do not change policy for a test.
 
+### Private Mac prompts
+
+If the web console drops a paste, press Enter at the empty hidden Together prompt to stop setup. Wait for it to exit, including the final return-to-login prompt. Confirm the original setup has stopped and `systemctl is-active brain-setup` reports inactive or failed. Never start two copies.
+
+After verifying the hostname above, have the owner run this in a private Mac Terminal from the skill directory. Use the Ubuntu administrator password at sudo and paste the Together key only at the hidden provider prompt.
+
+```bash
+python3 scripts/mac_ssh.py --tty "$BRAIN_IP" "$SSH_PIN" 'sudo bash /opt/brain-setup/scripts/first-boot.sh'
+```
+
+For pairing, only the owner runs `python3 scripts/mac_ssh.py --tty "$BRAIN_IP" "$SSH_PIN" 'sudo cut -d= -f2- /etc/personal-ai/pairing.env'` in private. Close the window after copying the key into Desktop. Keep credentials out of command arguments, chat, recordings and logs.
+
+### Mac agent unavailable
+
+If the pinned command fails with `Permission denied (publickey)` and the authorized Mac shell lacks SSH_AUTH_SOCK, try the logged-in owner's existing macOS agent in a subshell. Use the same approved public key as the quote. This changes no global settings.
+
+```bash
+(
+  set -eu
+  [[ $(uname -s) == Darwin && -z ${SSH_AUTH_SOCK:-} ]] || exit 1
+  SSH_AUTH_SOCK=$(launchctl getenv SSH_AUTH_SOCK) || exit 1
+  export SSH_AUTH_SOCK
+  [[ -S $SSH_AUTH_SOCK ]] || exit 1
+  ssh-add -T "$BRAIN_SSH_PUB" || exit 1
+  python3 scripts/mac_ssh.py "$BRAIN_IP" "$SSH_PIN"
+)
+```
+
+Require `ai-brain`. If the agent cannot sign, ask the owner to unlock the approved identity privately. Never bypass a fingerprint mismatch or forward the agent.
+
 ## 1. Encrypt the new disk
 
 1. Match the project, numeric server ID, installed ISO and disk size to the approved purchase. Confirm the owner sees the Ubuntu Server 24.04 amd64 installer and approves erasing **this fresh built-in disk**. Stop for existing data, extra disks, a different boot screen or any uncertainty.

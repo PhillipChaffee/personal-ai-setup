@@ -11,6 +11,7 @@ import tempfile
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tty", action="store_true", help="Request a terminal for private owner prompts")
     parser.add_argument("address", type=ipaddress.IPv4Address)
     parser.add_argument("fingerprint", help="SHA256:... from the private Ubuntu console")
     parser.add_argument("command", nargs=argparse.REMAINDER)
@@ -20,20 +21,23 @@ def main():
     ip = str(args.address)
     scan = subprocess.run(["ssh-keyscan", "-T", "8", "-t", "ed25519", ip],
                           capture_output=True, timeout=12, check=True, text=True)
-    host, kind, key = scan.stdout.split()
+    # Some OpenSSH builds include a server banner comment on stdout.
+    record, = (line for line in scan.stdout.splitlines() if line.strip() and not line.startswith("#"))
+    host, kind, key = record.split()
     digest = hashlib.sha256(base64.b64decode(key, validate=True)).digest()
     pin = "SHA256:" + base64.b64encode(digest).decode().rstrip("=")
     if (host, kind, pin) != (ip, "ssh-ed25519", args.fingerprint):
         sys.exit("SSH host key mismatch. Stop and check the console.")
     with tempfile.TemporaryDirectory() as work:
         known = Path(work) / "known_hosts"
-        known.write_text(scan.stdout)
+        known.write_text(f"{ip} ssh-ed25519 {key}\n")
         result = subprocess.run([
             "ssh", "-F", "/dev/null", "-o", "StrictHostKeyChecking=yes",
             "-o", "GlobalKnownHostsFile=/dev/null", "-o", f"UserKnownHostsFile={known}",
             "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "ForwardAgent=no",
             "-o", "BatchMode=yes", "-o", "PreferredAuthentications=publickey",
-            "-o", "ConnectTimeout=10", f"brainadmin@{ip}", *(args.command or ["hostname"]),
+            "-o", "ConnectTimeout=10", *(["-t"] if args.tty else []),
+            f"brainadmin@{ip}", *(args.command or ["hostname"]),
         ], check=False)
         sys.exit(result.returncode)
 
