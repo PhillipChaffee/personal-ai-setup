@@ -21,7 +21,7 @@ apt=(apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=3)
 "${apt[@]}" update --error-on=any
 "${apt[@]}" install -y ca-certificates curl jq openssl ufw
 
-# Only the private Goose endpoint is needed. Tailnet grants control identity.
+# Tailnet grants control identity. Leave public ingress closed.
 ufw default deny incoming
 ufw allow in on tailscale0 to any port 3284 proto tcp
 ufw --force enable
@@ -46,6 +46,17 @@ if ! joined; then
 fi
 joined
 [[ -n $(tailscale ip -4) ]] || exit 1
+
+if [[ -f brain-ssh.service ]]; then
+  install -m 0644 brain-ssh.service /etc/systemd/system/brain-ssh.service
+  ufw allow in on tailscale0 to any port 22 proto tcp
+  systemctl daemon-reload
+  systemctl enable --now brain-ssh.service
+  systemctl is-active --quiet brain-ssh.service
+  echo "Compare this SSH host fingerprint on the Mac before connecting:"
+  ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+  tailscale ip -4
+fi
 
 # setup-brain prompts privately, keeps existing keys and performs the ACP check.
 bash scripts/setup-brain.sh

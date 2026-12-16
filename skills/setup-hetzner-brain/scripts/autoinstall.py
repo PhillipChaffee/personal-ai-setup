@@ -3,17 +3,32 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
-ARCHIVE_SHA = "7b14bee06385eed5031772131d3c8407f29bc83dea465d43beed980e25b29482"
+ARCHIVE_SHA = "7be59e0f3ac0028063a2aa7ccd5f4626df5bd20f85991f3fa70cfb4b19ef87a2"
 
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def public_key():
+    path = os.getenv("BRAIN_SSH_PUB")
+    if not path:
+        return None
+    if not path.endswith(".pub"):
+        sys.exit("Expected an Ed25519 .pub file.")
+    data = Path(path).read_text().rstrip("\n")
+    match = re.fullmatch(r"(ssh-ed25519 [A-Za-z0-9+/]{68})(?: [^\r\n]*)?", data)
+    if not match or not base64.b64decode(match[1].split()[1]).startswith(
+            b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"):
+        sys.exit("Expected one Ed25519 public key.")
+    return match[1]
 
 
 def release():
@@ -22,7 +37,10 @@ def release():
     if digest(archive) != ARCHIVE_SHA:
         sys.exit("Brain archive checksum mismatch. Replace the skill with a trusted release.")
     script = (HERE / "stage.sh").read_text().replace("@@SHA@@", ARCHIVE_SHA)
+    key_data = public_key()
+    ssh_unit = (HERE.parent / "assets/brain-ssh.service").read_bytes() if key_data else b""
     for key, data in {
+        "SSH_UNIT": ssh_unit,
         "ARCHIVE": archive,
         "BOOT": (HERE / "first-boot.sh").read_bytes(),
         "UNIT": (HERE.parent / "assets/brain-setup.service").read_bytes(),
@@ -34,7 +52,8 @@ def release():
     profile = {
         "version": 1,
         "interactive-sections": ["storage", "identity"],
-        "ssh": {"install-server": False, "allow-pw": False},
+        "ssh": {"install-server": bool(key_data), "allow-pw": False,
+                "authorized-keys": [key_data] if key_data else []},
         "late-commands": [["bash", "-c", script, "brain-v2", "--installer"]],
     }
     config = "#cloud-config\n" + json.dumps({"autoinstall": profile}) + "\n"

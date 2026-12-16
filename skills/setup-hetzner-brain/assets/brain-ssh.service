@@ -1,0 +1,14 @@
+[Unit]
+Description=Brain administrator over Tailscale
+After=tailscaled.service
+Wants=tailscaled.service
+
+[Service]
+RuntimeDirectory=sshd
+RuntimeDirectoryMode=0755
+ExecStart=/bin/bash -ec 'ip="$$(/usr/bin/tailscale ip -4)"; test -n "$$ip"; exec /usr/sbin/sshd -D -f /dev/null -h /etc/ssh/ssh_host_ed25519_key -o ListenAddress="$$ip" -o AuthenticationMethods=publickey -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=no -o DisableForwarding=yes -o UsePAM=yes -o AllowUsers=brainadmin -o Subsystem="sftp internal-sftp"'
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

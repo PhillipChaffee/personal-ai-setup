@@ -36,6 +36,13 @@ mkdir "$work/tree"
 tar -xzf "$work/bundle" --no-same-owner -C "$work/tree"
 printf '%s' '@@BOOT@@' | base64 -d > "$work/tree/scripts/first-boot.sh"
 printf '%s' '@@UNIT@@' | base64 -d > "$work/unit"
+ssh_unit='@@SSH_UNIT@@'
+if [[ -n $ssh_unit ]]; then
+  [[ $1 == --installer ]] || { echo 'Keyed setup requires the fresh installer.' >&2; exit 1; }
+  # Ubuntu 24.04 can activate sshd via either unit. Neither may listen on public interfaces.
+  systemctl --root="$root" mask ssh.socket ssh.service
+  printf '%s' "$ssh_unit" | base64 -d > "$work/tree/brain-ssh.service"
+fi
 mv -T "$work/tree" "$dest"
 install -m 0644 "$work/unit" "$unit"
 systemctl --root="$root/" enable brain-setup.service

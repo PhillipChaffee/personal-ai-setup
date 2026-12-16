@@ -2,6 +2,7 @@
 import json
 import re
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -76,6 +77,8 @@ class Services(Sandbox):
                 self.assertIn("tailscale ip -4", unit)
                 self.assertIn("--tls", unit)
                 self.assertNotIn("0.0.0.0", unit)
+            if sys.platform == "darwin":
+                continue
             # Resolve only the unavailable executable paths for the offline parser.
             unit = unit.replace("/usr/local/bin/herdr", "/bin/true").replace(
                 "/usr/local/libexec/personal-ai-storage", "/bin/true")

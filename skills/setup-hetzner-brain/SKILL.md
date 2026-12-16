@@ -1,63 +1,75 @@
 ---
 name: setup-hetzner-brain
-description: Use when someone wants to set up a private Goose brain on Hetzner Cloud with encrypted Ubuntu, Tailscale and Together AI, or resume an interrupted first installation.
+description: Use when someone wants a private Goose brain on Hetzner Cloud from a Mac or Linux host, needs to resume an encrypted Ubuntu install, or sees the language menu despite Hetzner user data.
 ---
 
 # Set up a Hetzner brain
 
-Automate the server up to pairing. Use CLIs on a trusted remote Linux runner and the brain only. Leave the user's computer, Desktop, coding agents, existing data and unrelated infrastructure alone. If running on a personal computer, use an approved remote execution environment or guide the owner in a remote shell. Never inspect or configure their workstation.
+Use the owner's authorized Mac or trusted Linux host. Keep the brain private behind a deny-inbound cloud firewall. Preserve disk confirmation, LUKS, verified SSH and private credential entry. Keep coding agents and policy changes out of base setup.
 
-Work one checkpoint at a time. Run the steps within reach. Reserve purchase approval, disk confirmation, sign-in and secrets for the owner. Never request a passphrase, token, pairing key, sign-in URL or raw console log in chat. No console recording or shell tracing. Resolve paths from this skill's directory.
+Work from this skill directory. Guide one private action at a time. Never ask for credentials, sign-in URLs, console screenshots or raw logs in chat. Disable tracing and console recording.
 
-## 1. Identify the starting point
+## Before spending
 
-Follow [CLI access](references/cli.md) for Python 3, `hcloud` and a dedicated project token injected as `HCLOUD_TOKEN`. Confirm the correct project, access to its web console, a funded [Together project](https://api.together.ai/settings/projects/~current/api-keys) and an independent disk passphrase. The owner should restrict Tailscale access to approved devices on TCP 3284 before joining. Never replace a shared policy.
+Follow [CLI access](references/cli.md) to select one project and a public key, check Tailscale and prepare Python. Confirm the owner has web console access, a recovery plan and a funded Together account. Check that existing tailnet grants limit TCP 22 and 3284 to authorized devices. Leave shared policies unchanged.
 
-Check `hcloud server list` and `hcloud firewall list` privately. Reconcile prior attempts by numeric ID and the saved `brain-install` label. Run `python3 scripts/hetzner.py status "$SERVER_ID"` for a known brain.
+Save a private local ledger outside Git with project, run ID, inventory, quote, profile SHA-256, approval label, resource IDs and stages. Use `hcloud all list -o json` with the same explicit context as the helper. Record only IDs and ownership metadata. For disposable trials choose a unique `BRAIN_RUN` before quoting and prepare [cleanup](references/cli.md) first.
 
-| Observed state | Action |
+| State | Next action |
 | --- | --- |
-| Fresh project | Quote below. The installation files travel with the creation request. No Mac copy, public SSH, hosted download or runner tailnet membership required. |
-| Server purchased, installer waiting | Skip purchase. Use [existing server delivery](references/autoinstall.md) if this server predates v2 or shows the ordinary installer. |
-| Ubuntu installed or disk writes started | Never restart the installer. Check the current stage privately and [resume](references/autoinstall.md). |
-| Unknown target, conflicting IDs, unexpected firewall or volume | Stop. Do not rebuild, delete or buy another server. |
+| New project, no prior attempt | Quote below. |
+| Timeout or interrupted purchase | Reconcile server, firewall and primary IP IDs and `brain-install` labels. Run `python3 scripts/hetzner.py status "$SERVER_ID"`. Never blindly retry. |
+| Matching unused firewall only | Confirm the failed request settled, reconfirm purchase and supply its verified numeric `--firewall-id` to create. |
+| Fresh live ISO at language menu | Use load below. |
+| Disk writes started or Ubuntu installed | [Resume](references/autoinstall.md). Never restart installation. |
+| Uncertain identity, extra storage, unexpected rules or data | Stop and investigate. |
 
-## 2. Purchase only for a fresh installation
+## Quote and create
 
-On the runner, find a nearby x86 type, typically 4 vCPUs and 8 GB. Set `TYPE` and `LOCATION` to catalog names and `ISO_ID` to the numeric public Ubuntu Server 24.04 LTS amd64 installer ID.
+Choose live catalog names for TYPE and LOCATION and the numeric public Ubuntu Server 24.04 amd64 ISO_ID. Use one shell environment throughout.
 
 ```bash
-hcloud location list
 hcloud server-type list
 hcloud iso list --type public --architecture x86
 python3 scripts/hetzner.py quote "$TYPE" "$LOCATION" "$ISO_ID"
 ```
 
-Show the project, location, hardware, disk size, ISO and monthly gross estimate including IPv4. Explain separately billed usage and continuing charges while powered off. The single-disk server has IPv4 and IPv6 and blocks unsolicited public inbound traffic. The ISO must recognize Hetzner cloud-init data. Explain the [fallback](references/autoinstall.md) if it does not.
-
-**Wait for explicit approval of this purchase.** The printed code identifies a quote and installer digest. It does not grant consent. After approval set `APPROVAL` to that code.
+Present the project, hardware, disk, location, ISO, gross pricing including IPv4 and separately billed usage. Powered-off servers still incur charges. **Wait for explicit purchase approval within the quoted scope.** The printed code identifies the quote. It grants no consent. Set APPROVAL to that code after approval. Requote on changes.
 
 ```bash
 python3 scripts/hetzner.py create "$TYPE" "$LOCATION" "$ISO_ID" "$APPROVAL"
 ```
 
-Record the server ID, firewall ID, label value, ISO ID, disk size and profile digest. Never repeat a write after a timeout without reconciling inventory and billing. If only the original unused firewall exists, confirm the purchase again and append `--firewall-id "$FIREWALL_ID"`. A changed quote, token or installer requires review.
+Save IDs immediately. Verify one applied empty firewall, both primary IPs and the approved ISO. The helper boots only after checking the powered-off target.
 
-## 3. Guide the private prompts
+## Load and install
 
-Follow [Ubuntu installation and recovery](references/autoinstall.md). The intended sequence is Ubuntu storage and administrator screens, first disk unlock, Tailscale authorization and a hidden Together prompt. The owner must select LUKS and approve the exact fresh disk. The first-boot service installs dependencies, configures UFW, joins Tailscale and runs Goose's authenticated check.
+On the identified fresh server, allow the ISO to reach the language menu. Follow [Ubuntu installation](references/autoinstall.md) and run the guarded loader before any disk writes.
 
-When Ubuntu reports a completed install and asks to remove media, verify the saved IDs and label with the owner. Only then eject from the runner. Let Ubuntu finish rebooting.
+```bash
+python3 scripts/hetzner.py load "$SERVER_ID" "$ISO_ID" "$APPROVAL" --fresh
+```
+
+Confirm guided storage appears. Hand the console to the owner for LUKS, review of the exact disk, erase confirmation and identity. Only eject after Ubuntu reports successful installation and asks to remove media.
 
 ```bash
 python3 scripts/hetzner.py eject "$SERVER_ID" "$ISO_ID" "$APPROVAL" --installed
 python3 scripts/hetzner.py status "$SERVER_ID"
 ```
 
-## 4. Verify and hand off
+Have the owner unlock and approve Tailscale privately. Verify [Mac SSH and TLS](references/console.md) against console fingerprints. The owner enters Together credentials directly at the hidden prompt.
 
-Require `running`, `ISO None` and the server's positive and negative pairing checks. If available, [check the certificate from an authorized tailnet host](references/console.md). Otherwise mark remote reachability untested.
+## Verify and hand off
 
-Offer one separately billed Together request. Only with consent, run `sudo bash /opt/brain-setup/scripts/check-together.sh --allow-charge` on the brain. It sends “Say hi.” with a one-token output limit. Never retry a paid call automatically.
+Require running, ISO None, encrypted storage and swap, private listeners, valid and invalid Goose authentication, and Mac certificate verification. Give the owner the server ID, private HTTPS URL, fingerprint, checks and outstanding tests. Only the owner runs `sudo cut -d= -f2- /etc/personal-ai/pairing.env` privately.
 
-Return the **server ID, private URL, certificate SHA-256 fingerprint, server checks, remote check and Together result**. Distinguish skipped, failed and owner-reported checks. Desktop chat and persistence remain untested. Give the owner `sudo cut -d= -f2- /etc/personal-ai/pairing.env` to run privately. Never execute or capture it yourself. Remind them to revoke temporary access, unlock after reboot and test an independent encrypted backup before personal use. Stop before pairing.
+Pair Goose Desktop under **Settings → goose Server → Use external server**. Obtain separate approval before billed requests. With approval, test a synthetic chat, reconnect, reboot and unlock, then reopen the same conversation. Verify the server history. The optional `sudo bash /opt/brain-setup/scripts/check-together.sh --allow-charge` is a separate billed request. Never retry automatically. Distinguish observed, owner-reported and skipped checks. Remind the owner to test an encrypted backup.
+
+## Common mistakes
+
+| Shortcut | Risk |
+| --- | --- |
+| Boot the stock cloud image to fix NoCloud | Skips encrypted installation. |
+| Publish a seed or open SSH for delivery | The verified loader needs neither. |
+| Treat a timeout as an empty project | A billable server may already exist. |
+| Trust a key scan alone | Compare the independent console fingerprint before login. |

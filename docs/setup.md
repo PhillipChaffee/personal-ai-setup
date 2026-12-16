@@ -2,6 +2,8 @@
 
 Use a fresh x86-64 Hetzner Cloud machine. The only Mac apps needed for chat are [Tailscale](https://tailscale.com/download/mac) and [Goose Desktop](https://github.com/aaif-goose/goose/releases/tag/v1.51.0) (`Goose.zip` for Apple silicon, `Goose_intel_mac.zip` for Intel). Terminal is needed during installation.
 
+For assisted provisioning use the [setup skill](../skills/setup-hetzner-brain/SKILL.md) from your Mac. It delivers the profile through Hetzner, verifies it in the installer and uses /opt/brain-setup on the brain. Follow the manual steps below only for a separate fresh installation.
+
 ## 1. Prepare your Mac
 
 1. Sign in to Tailscale. Enable MagicDNS and limit access to the brain to your own devices in the tailnet policy.
@@ -15,7 +17,7 @@ Use a fresh x86-64 Hetzner Cloud machine. The only Mac apps needed for chat are 
 1. Create a Hetzner Cloud firewall with no inbound rules and unrestricted outbound access. Attach it when creating the brain. Choose an x86-64 server with public IPv4 for outbound access. Four vCPUs and 8 GB RAM leave room for optional coding. Use only the built-in disk.
 2. Attach the **Ubuntu Server 24.04 LTS amd64 installer ISO** in the Hetzner console, open the web console and boot from the ISO. The standard preinstalled cloud image skips the disk encryption step.
 3. In **Guided storage configuration**, choose the entire empty disk, **Set up this disk as an LVM group**, then **Encrypt the LVM group with LUKS**. Use a passphrase you can type with the console's boot keyboard layout. Review the proposed partitions before confirming. The root filesystem should be inside LUKS. Leave the small boot partitions as the installer requires.
-4. Set the hostname to `ai-brain` and create an administrator named `brainadmin`. If you already have an administrator, use that username in place of `brainadmin` throughout the guides. Select **Install OpenSSH server**. Use your SSH public key if available. If you need initial password access, restrict it to the tailnet and switch to keys below.
+4. Set the hostname to `ai-brain` and create an administrator named `brainadmin`. If you already have an administrator, use that username in place of `brainadmin` throughout the guides. Select **Install OpenSSH server**. Use your SSH public key if available. Disable SSH password login. Keep the cloud firewall in place.
 5. Finish, eject the ISO and reboot. Enter the passphrase in the web console, then log in as `brainadmin`. Keep the console open until SSH works.
 
 ## 3. Join the tailnet
@@ -36,14 +38,9 @@ sudo tailscale up --hostname=ai-brain --ssh=false
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-Open the Tailscale sign-in URL on your Mac. This setup uses ordinary OpenSSH over Tailscale. Confirm the SSH host fingerprint against the console output on first connection. If you still need to add your key, run the following on your Mac.
+Open the Tailscale sign-in URL on your Mac. This setup uses ordinary OpenSSH over Tailscale. Confirm the SSH host fingerprint against the console output on first connection. If you still need to add your public key, do so in the private console. Keep password authentication disabled. Verify the host key with the console, then use only the verified tailnet address with agent forwarding disabled.
 
-```bash
-ssh brainadmin@ai-brain 'umask 077; mkdir -p ~/.ssh; cat >> ~/.ssh/authorized_keys' < ~/.ssh/id_ed25519.pub
-ssh -o PasswordAuthentication=no brainadmin@ai-brain
-```
-
-Once a second key-only login works, disable SSH password authentication on Ubuntu. Keep the web console available as a recovery path.
+Enforce key-only SSH on Ubuntu from the console before connecting. Keep the web console available as a recovery path.
 
 ```bash
 printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\n' |

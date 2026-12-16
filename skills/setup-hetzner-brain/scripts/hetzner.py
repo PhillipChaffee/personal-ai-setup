@@ -188,6 +188,11 @@ def main():
     media.add_argument("iso", type=int)
     media.add_argument("label", help="original brain-install label value")
     media.add_argument("--installed", required=True, action="store_true")
+    loader = commands.add_parser("load", help="Verified fresh ISO at the language menu only")
+    loader.add_argument("id", type=int)
+    loader.add_argument("iso", type=int)
+    loader.add_argument("label")
+    loader.add_argument("--fresh", required=True, action="store_true")
     for mode in ("quote", "create"):
         cmd = commands.add_parser(mode)
         cmd.add_argument("kind")
@@ -206,6 +211,12 @@ def main():
         eject(args)
         return
     profile = autoinstall.release()["user-data"]
+    if args.mode == "load":
+        check(inspect(args.id) == (args.label, args.iso), "Unexpected label or installer.")
+        import installer_console
+        installer_console.load(hcloud("server", "request-console", args.id),
+                               autoinstall.digest(profile))
+        return
     code = quote(args, profile)
     if args.mode == "create":
         provision(args, code, profile)

@@ -44,6 +44,25 @@ class AutoInstall(SkillTest):
         code, _ = self.run_cli(sys.executable, "-B", self.generator, "export", self.release)
         self.assertNotEqual(code, 0, "Never overwrite an earlier export")
 
+    def test_mac_key_is_public_only_and_disables_password_login(self):
+        public = self.dir / "mac.pub"
+        self.env["BRAIN_SSH_PUB"] = str(public)
+        key = "ssh-ed25519 " + base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0 " + bytes(range(32))).decode()
+        public.write_text(key + " personal-comment\n")
+        cfg = self.generate()
+        self.assertEqual(cfg["ssh"], {"install-server": True, "allow-pw": False,
+                                      "authorized-keys": [key]})
+        self.assertNotIn("personal-comment", (self.release / "user-data").read_text())
+
+    def test_refuse_malformed_or_multiple_public_keys(self):
+        public = self.dir / "bad.pub"
+        self.env["BRAIN_SSH_PUB"] = str(public)
+        for bad in ["PRIVATE", "ssh-ed25519 Zm9v", "ssh-ed25519 AAAA\nssh-ed25519 AAAA"]:
+            public.write_text(bad)
+            code, _ = self.run_cli(sys.executable, "-B", self.generator, "export", self.release)
+            self.assertNotEqual(code, 0)
+            self.assertFalse(self.release.exists())
+
     def test_broken_archive_blocks_quote_before_hcloud(self):
         asset = self.skill / "assets/brain-v1.tar.gz"
         asset.write_bytes(asset.read_bytes() + b"tampered")
@@ -116,7 +135,31 @@ touch "$HOME/installed" """)
         self.assertEqual(code, 0, out)
         self.assertTrue((self.dir / "installed").exists())
 
+    def test_loader_stops_before_restart_on_untrusted_metadata(self):
+        sys.path.insert(0, str(self.skill / "scripts"))
+        self.addCleanup(sys.path.pop, 0)
+        from installer_console import command
+        self.generate()
+        profile = self.release / "user-data"
+        sha = hashlib.sha256(profile.read_bytes()).hexdigest()
+        self.fake("curl", 'cp "$HOME/download" "$HOME/profile"')
+        self.fake("snap", '[[ $* == "restart subiquity" ]]; touch "$HOME/restarted"')
+        snippet = command(sha).replace("/tmp/brain-profile", str(self.dir / "profile"))
+        snippet = snippet.replace("/autoinstall.yaml", str(self.dir / "autoinstall.yaml"))
+        downloaded = self.dir / "download"
+        downloaded.write_bytes(b"fake")
+        self.assertNotEqual(self.run_cli("bash", "-c", snippet)[0], 0)
+        self.assertFalse((self.dir / "restarted").exists())
+        downloaded.write_bytes(profile.read_bytes())
+        code, out = self.run_cli("bash", "-c", snippet)
+        self.assertEqual(code, 0, out)
+        self.assertTrue((self.dir / "restarted").exists())
+        self.assertEqual((self.dir / "autoinstall.yaml").read_bytes(), profile.read_bytes())
+        self.assertNotEqual(self.run_cli("bash", "-c", snippet)[0], 0)
+
     def test_stage_on_verified_target_only(self):
+        if sys.platform == "darwin":
+            self.skipTest("Requires Ubuntu systemd and GNU coreutils")
         command = self.generate()["late-commands"][0]
         target = self.dir / "target"
         for path in ("etc/systemd/system", "opt", "usr/lib/systemd/system"):
@@ -172,7 +215,7 @@ case "$1" in
   status) if [[ -e $HOME/joined ]]; then
     echo '{"BackendState":"Running","Self":{"Online":true}}'
   else echo '{"BackendState":"NeedsLogin"}'; exit 1; fi ;;
-  up) [[ $JOIN == ok ]]; touch "$HOME/joined" ;;
+  up) [[ $JOIN == ok ]] || exit 1; touch "$HOME/joined" ;;
   ip) echo "100.64.1.2" ;;
   *) exit 42 ;;
 esac""",
@@ -186,6 +229,23 @@ esac""",
         self.assertEqual(code == 0, expected, out)
         self.assertEqual((self.dir / ".complete").exists(), expected)
         return (self.dir / "actions").read_text().splitlines()
+
+    def test_ssh_enabled_only_after_tailnet_join(self):
+        (self.dir / "brain-ssh.service").touch()
+        self.env["JOIN"] = "fail"
+        self.assertNotIn("brain-ssh.service", "\n".join(self.launch(False)))
+        self.env["JOIN"] = "ok"
+        self.fake_host_key()
+        calls = self.launch(True)
+        self.assertIn("ufw allow in on tailscale0 to any port 22 proto tcp", calls)
+        self.assertLess(calls.index("tailscale up --hostname=ai-brain --ssh=false --timeout=10m"),
+                        calls.index("systemctl enable --now brain-ssh.service"))
+
+    def fake_host_key(self):
+        for binary in ["ssh-keygen", "install"]:
+            tool = self.dir / binary
+            tool.write_text("#!/bin/bash\nexit 0\n")
+            tool.chmod(0o700)
 
     def test_failed_storage_check_changes_nothing(self):
         self.env["STORAGE"] = "fail"

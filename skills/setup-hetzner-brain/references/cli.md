@@ -1,6 +1,27 @@
 # CLI access
 
-## Hetzner on the remote Linux runner
+## Provision from a Mac or Linux
+
+Check Python 3.10+, `hcloud version`, `hcloud api --help`, `ssh`, `ssh-keyscan`, `openssl` and Tailscale before installing anything. Use `tailscale status --json` privately to check BackendState is Running. Check Goose Desktop is available on the Mac. The Mac may be Apple silicon. Only the brain must be x86-64. FileVault is optional.
+
+Use an isolated Python environment for the console client if needed. Install `python3 -m pip install 'websockets>=15,<18'` there. Use an existing current hcloud or install `brew install hcloud` on the Mac if authorized.
+
+In [Hetzner Console](https://console.hetzner.com/) use a dedicated project and a [read/write token](https://docs.hetzner.com/cloud/api/getting-started/generating-api-token/). Choose exactly one method.
+
+- In private Mac Terminal, the owner runs `hcloud context create brain-test` and enters the token at the prompt. This saves a credential locally. Set `export HCLOUD_CONTEXT=brain-test` explicitly for every command, including direct hcloud calls. Confirm the selected project. Changes to the local config invalidate the approval.
+- Inject `HCLOUD_TOKEN` through a trusted secret facility. Leave HCLOUD_CONTEXT unset. Keep credentials off the command line.
+
+Set `BRAIN_SSH_PUB` to the absolute path of a single approved Ed25519 .pub file and export it. If key files are protected, have the owner export only the public key from their SSH agent or provide a separate .pub copy privately. Keep private keys on the Mac. Use the same key and environment for quote, create and load. Omitting BRAIN_SSH_PUB deliberately selects console-only mode. Use a key for the Mac workflow.
+
+## Disposable trials
+
+Use an empty dedicated project. Before purchase set `export BRAIN_RUN=trial-$(openssl rand -hex 12)` and save the value. Record the preflight IDs, label and every new ID in a mode-600 local file in a private directory. Keep the ledger across interruptions. Never log raw credential or console responses.
+
+After success, failure or interruption, re-list the project. Reconcile even if create timed out. Check numeric IDs, exact label and name against the ledger. Confirm both primary IPs belong to this server and have auto_delete enabled. Confirm no volumes, backups or unexpected dependencies. Remove only the trial Tailscale machine by verified ID and any trial-only grants. Leave unrelated policy intact.
+
+Only with deletion authorization for the identified disposable resources, run `hcloud server delete "$SERVER_ID"`, confirm deletion, then verify the recorded empty firewall has no attachments before `hcloud firewall delete "$FIREWALL_ID"`. Recheck all inventory including IPs, snapshots, backups, keys, volumes and load balancers. Resolve any leftovers by verified ownership. Remove temporary identities and revoke temporary credentials after final checks. Never delete a durable brain or adopt resources by name alone.
+
+## Optional Linux CLI installation
 
 Use an existing current `hcloud` if `hcloud version` and `hcloud api --help` work. Otherwise choose a stable [official release](https://github.com/hetznercloud/cli/releases) and set `VERSION` to its tag including the leading `v`. Use a disposable runner shell. Check the downloaded archive against the release checksum before loading any credentials.
 
@@ -26,20 +47,6 @@ export PATH="$tools:$PATH"
 hcloud version
 hcloud api --help
 ```
-
-In [Hetzner Console](https://console.hetzner.com/) have the owner select a dedicated project and [generate a read/write API token](https://docs.hetzner.com/cloud/api/getting-started/generating-api-token/). Restrict it to this setup session. Inject through the runner's masked secret facility as `HCLOUD_TOKEN`. The helper ignores saved contexts and uses that variable. No secure injection available? The owner can run the commands in a private unrecorded remote Bash session with `read -rs -p 'Hetzner token: ' HCLOUD_TOKEN` followed by `export HCLOUD_TOKEN`. Never have them paste it through an agent.
-
-On restricted runners, allow HTTPS to `api.hetzner.cloud`. The helper preserves the runner’s proxy and certificate settings. Verify access with `hcloud location list`. Stop on access errors. After verification, unset the variable, revoke temporary credentials and retire the disposable session.
-
-## Tailscale and optional SSH
-
-On v2 the first-boot job installs the Tailscale CLI from its signed Ubuntu repository. The owner approves the device privately. No Tailscale administration token or SSH setup is needed. Only use the following steps for an explicitly selected manual fallback.
-
-If the owner chooses SSH delivery, first check `tailscale status` privately on the **remote Linux runner**. Use its existing authorized connection. If missing, obtain consent to enroll a disposable runner with narrowly scoped access. The owner can review the same Linux installer from the console guide on that runner, then run `sudo sh tailscale-install.sh` and `sudo tailscale up --hostname=brain-setup-runner --ssh=false` there. Sign in privately and confirm device approval. If the runner cannot run a Tailscale daemon, use the verified HTTPS route.
-
-Use a dedicated, temporary runner SSH identity. If none exists, run `mkdir -m 700 -p "$HOME/.ssh"` and `ssh-keygen -t ed25519 -f "$HOME/.ssh/id_ed25519"` in a fresh remote account with no existing key at that path. Set a passphrase privately. Give the owner only the `.pub` file and the fingerprint from `ssh-keygen -lf "$HOME/.ssh/id_ed25519.pub"`. Never replace a key or copy a private key. Log out with `sudo tailscale logout` only on a runner newly enrolled for this setup.
-
-For manual setup only, use the [console guide](console.md) on the brain.
 
 ## Together on the brain
 

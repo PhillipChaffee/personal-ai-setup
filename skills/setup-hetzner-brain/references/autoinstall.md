@@ -2,11 +2,13 @@
 
 ## Fresh v2 server
 
-The CLI sends a self-contained, public [Autoinstall profile](https://canonical-subiquity.readthedocs-hosted.com/en/latest/tutorial/providing-autoinstall.html) when creating the powered-off VM. It attaches the Ubuntu 24.04 Server ISO and checks the firewall before boot. Availability of the Hetzner metadata source in the live installer still needs a live test.
+The [Ubuntu installer](https://canonical-subiquity.readthedocs-hosted.com/en/latest/tutorial/providing-autoinstall.html) checks /autoinstall.yaml before cloud-config. The live ISO may select [NoCloud](https://docs.cloud-init.io/en/latest/reference/datasources/nocloud.html), which expects user-data and meta-data. Hetzner supplies a different metadata path. Delivery alone does not prove the installer read the profile.
 
-1. Ask the owner to open the matching Hetzner web console. Select **Try or Install Ubuntu Server** if needed. Expect Ubuntu to skip to storage and administrator setup. If it presents a full manual setup, pause before disk writes and use the existing server path below.
+1. Match the ledger, server ID, applied firewall and installer. Wait for the language menu on a **fresh, untouched** ISO. Run the skill's load command. It uses hcloud's temporary secure WebSocket console, recognizes the Ubuntu 24.04.3 1280×800 language screen, presses F2, checks for the installer shell, retrieves the metadata inside the VM, checks SHA-256 against the locally generated profile, then copies it to /autoinstall.yaml and restarts Subiquity. No public hosting, installer SSH or boot argument needed. The initial load message only confirms submission. Verify **Guided storage configuration** privately or rerun load before any disk edits to recognize that screen without sending input. Stop on any other screen.
+
+   For a different ISO or display, use F2 at the verified language menu only. In the private installer shell run `curl -qfsS --noproxy '*' -m 10 -o /tmp/profile http://169.254.169.254/hetzner/v1/userdata` and `sha256sum /tmp/profile`. Require an exact match to the saved quote. Check /autoinstall.yaml is absent and no writes have begun before `cp -i /tmp/profile /autoinstall.yaml && snap restart subiquity`. Never overwrite an existing file. Confirm guided storage before continuing.
 2. Confirm the **new, empty built-in disk** matches the approved server and capacity. Reject extra disks or unexpected data. Have the owner choose the whole disk, LVM and **Encrypt the LVM group with LUKS**. Verify `/` is inside LUKS before approving the erase. Small boot partitions remain outside. The owner enters a private passphrase and stores a recovery copy off-server.
-3. On the identity screen set hostname `ai-brain` and create an administrator such as `brainadmin`. The owner chooses a private login password. Keep the web console open. No public SSH server is needed.
+3. On the identity screen set hostname `ai-brain` and create the administrator `brainadmin`. The owner chooses a private login password. Keep the web console open. The keyed install restricts OpenSSH to brainadmin over Tailscale.
 4. Ubuntu checks the target's encrypted backing and installs the packaged files into `/opt/brain-setup`. Wait for installation success. At **Reboot Now** or the remove-media prompt, use the guarded ejection step in [the skill](../SKILL.md). The owner finishes the reboot and unlocks the disk.
 5. On the first console, wait for the Tailscale link. Open it privately and approve the correct device. Enter the Together project key at the hidden prompt. Wait for the private URL, SHA-256 fingerprint and **Goose server checks passed**. Never paste keys, sign-in links or screenshots into chat. Press Enter to return to login.
 
@@ -16,7 +18,7 @@ An earlier purchase cannot receive new creation data in place. Match the saved I
 
 ### Recovery from v2 creation data
 
-Use this on the brain only when a v2 purchase booted the ordinary installer, the owner completed a fresh encrypted Ubuntu install, and `/opt/brain-setup` is absent. To finish Ubuntu manually, follow storage and account steps 2–4 above. No public hosting or Mac transfer is needed if the original v2 data is available.
+Use this on the brain only when a console-only v2 purchase booted the ordinary installer, the owner completed a fresh encrypted Ubuntu install, and `/opt/brain-setup` is absent. To finish Ubuntu manually, follow storage and account steps 2–4 above. No public hosting or Mac transfer is needed if the original v2 data is available.
 
 Set `PROFILE_SHA` from the **saved purchase quote**, never from the download. Read only this server's public setup profile using [Hetzner's metadata source](https://github.com/canonical/cloud-init/blob/main/cloudinit/sources/DataSourceHetzner.py). Run this block together in the private Ubuntu console. Stop on any error. Do not print metadata.
 
@@ -36,7 +38,7 @@ with open("profile") as f:
 
 ### Earlier purchase or missing creation data
 
-If a trusted public HTTPS release exists, set `BASE_URL` to its **immutable version directory** ending in a slash. From the remote runner verify the exact bytes against this copy of the skill before using them.
+For console-only recovery, if a trusted public HTTPS release exists, set `BASE_URL` to its **immutable version directory** ending in a slash. From the provisioning host verify the exact bytes against this copy of the skill before using them.
 
 ```bash
 python3 scripts/autoinstall.py verify "$BASE_URL"
@@ -56,7 +58,7 @@ python3 scripts/autoinstall.py verify "$BASE_URL"
 )
 ```
 
-If no trusted release exists, an authorized remote runner on the same tailnet can transfer the exported `brain-v2.sh` after encrypted Ubuntu is installed. Use [verified SSH delivery](console.md) with that filename and its own SHA-256. If neither route is available, report the blocker. Never silently fall back to the owner's computer.
+If no trusted release exists, an authorized remote runner on the same tailnet can transfer the exported `brain-v2.sh` after encrypted Ubuntu is installed. Use [verified SSH delivery](console.md) with that filename and its own SHA-256. If neither route is available, report the blocker. Use only authorized hosts.
 
 ## Resume after an interruption
 
@@ -70,11 +72,11 @@ If no trusted release exists, an authorized remote runner on the same tailnet ca
 
 ## Preparing a release
 
-Only a maintainer preparing a release needs this step. On the runner, export to a **new** directory, verify the checksums and test the files before publication.
+Only a maintainer preparing a release needs this step. For a generic public build unset BRAIN_SSH_PUB and export to a **new** directory, verify the checksums and test the files before publication.
 
 ```bash
 python3 scripts/autoinstall.py export brain-release-v2
-(cd brain-release-v2 && sha256sum --check SHA256SUMS)
+(cd brain-release-v2 && shasum -a 256 -c SHA256SUMS)
 ```
 
 The release contains public `user-data`, `meta-data`, `brain-v2.sh` and `SHA256SUMS`. The script embeds the original checksum-verified Goose installer. Keep these files together under an immutable release tag. Publishing requires separate authorization. A local export is not a URL.

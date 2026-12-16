@@ -1,8 +1,19 @@
 # Manual fallback and remote TLS verification
 
-Use [Autoinstall](autoinstall.md) first. For a v2 installation skip directly to section 5. Sections 1–4 are an opt-in fallback for the original manual path only. Never repeat an installation step on an existing system. The v1 path uses `~/personal-ai-setup` in place of `/opt/brain-setup`.
+Use [Autoinstall](autoinstall.md) first. For a keyed install use Mac verification below and section 5. Sections 1–4 are an opt-in fallback for the original manual path only. Never repeat an installation step on an existing system. The v1 path uses `~/personal-ai-setup` in place of `/opt/brain-setup`.
 
 Guide the owner one checkpoint at a time. Use the Hetzner web console for the new server ID. Keep it open through verification. Commands here run **on the brain** as `brainadmin` unless marked runner. Stop on errors.
+
+## Mac verification
+
+Use the numeric Tailscale IPv4 address and SSH Ed25519 SHA256 fingerprint printed on the private console. If needed, the owner can recover them with `tailscale ip -4` and `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` there. They are distinct from the Goose TLS fingerprint. Set BRAIN_IP and SSH_PIN to those public values on the Mac.
+
+```bash
+python3 scripts/mac_ssh.py "$BRAIN_IP" "$SSH_PIN"
+python3 scripts/mac_ssh.py "$BRAIN_IP" "$SSH_PIN" 'systemctl is-active brain-ssh goose-serve && ss -ltn'
+```
+
+Require hostname ai-brain and listeners on the verified Tailscale IPv4 only for 22 and 3284. The helper pins the host for each invocation and uses the Mac's default identity or agent without forwarding it. Never accept a mismatch. Run section 5 with the separate TLS fingerprint. Check public IPv4 and IPv6 externally for both ports. Do not change policy for a test.
 
 ## 1. Encrypt the new disk
 
@@ -85,7 +96,7 @@ Run this block together **on the brain**. A mismatch or an existing setup direct
 (
   set -eu
   cd "$HOME"
-  echo '7b14bee06385eed5031772131d3c8407f29bc83dea465d43beed980e25b29482  brain-v1.tar.gz' | sha256sum --check -
+  echo '7be59e0f3ac0028063a2aa7ccd5f4626df5bd20f85991f3fa70cfb4b19ef87a2  brain-v1.tar.gz' | sha256sum --check -
   mkdir -m 700 personal-ai-setup
   tar --no-same-owner -xzf brain-v1.tar.gz -C personal-ai-setup
 )
@@ -105,12 +116,13 @@ Installation includes the authenticated server check. Share only the private URL
 
 ## 5. Verify the private connection
 
-On an authorized **remote Linux runner** with permission for TCP 3284, set `BRAIN_IP` to the verified tailnet address and `FINGERPRINT` to the exact colon-separated SHA-256 hex value printed after `=` on the console. This check sends no credentials. A mismatch or timeout blocks remote verification. If the runner only has permission for SSH, report this check as skipped and keep the policy unchanged.
+On the authorized **Mac or Linux host** with permission for TCP 3284, set `BRAIN_IP` to the verified tailnet address and `FINGERPRINT` to the exact colon-separated SHA-256 hex value printed after `=` on the console. This check sends no credentials. A mismatch or timeout blocks remote verification. If the runner only has permission for SSH, report this check as skipped and keep the policy unchanged.
 
 ```bash
 (
   set -euo pipefail
-  observed=$(timeout 12 openssl s_client -connect "$BRAIN_IP:3284" </dev/null 2>/dev/null |
+  observed=$(python3 -c 'import subprocess,sys
+sys.exit(subprocess.run(sys.argv[1:], timeout=12).returncode)' openssl s_client -connect "$BRAIN_IP:3284" </dev/null 2>/dev/null |
     openssl x509 -noout -fingerprint -sha256)
   [[ -n "$FINGERPRINT" && "$observed" == *"=$FINGERPRINT" ]]
   echo 'Private TLS certificate matched.'

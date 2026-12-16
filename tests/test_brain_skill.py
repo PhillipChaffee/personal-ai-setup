@@ -66,7 +66,7 @@ elif op == "api /pricing":
     result = dict(pricing=dict(currency="EUR", server_types=[dict(id=23, name="cx33",
         prices=rate(state["price"]))], primary_ips=[dict(type="ipv4", prices=rate("0.60")),
         dict(type="ipv6", prices=rate("0.00"))]))
-elif op in ("api /servers/77", "api /firewalls/66"):
+elif op in ("api /servers/77", "api /servers/78", "api /firewalls/66"):
     kind = "server" if "servers" in op else "firewall"
     result = {kind:state[kind][0]}
 else:
@@ -175,6 +175,14 @@ class Cloud(SkillTest):
         self.project(expected_env=dict(route, HCLOUD_ENDPOINT=None, HCLOUD_DEBUG=None,
                                        OTHER_SECRET=None))
         self.quote()
+
+    def test_console_load_rejects_mismatched_server_before_request(self):
+        approval = self.quote()
+        self.cloud("create", *CHOICE, approval)
+        for change in [("78", "45", approval), ("77", "46", approval), ("77", "45", "wrong")]:
+            out = self.cloud("load", *change, "--fresh", success=False)
+            self.assertNotIn("invalid choice", out)
+        self.assertEqual(len(self.project()["writes"]), 4)
 
     def test_first_boot_has_firewall_and_iso(self):
         out = self.cloud("create", *CHOICE, self.quote())
@@ -439,6 +447,29 @@ fi
                                                 "-noout", "-fingerprint", "-sha256")[1].strip().split("=")[1]
         code, out = self.run_cli("bash", "-c", commands[0])
         self.assertEqual(code, 0, out)
+
+    def test_mac_login_pins_console_key_and_refuses_public_addresses(self):
+        import base64
+        import hashlib
+        key = base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0 " + bytes(range(32))).decode()
+        pin = "SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(key)).digest()).decode().rstrip("=")
+        for name, script in {
+            "ssh-keyscan": f'echo "$5 ssh-ed25519 {key}"',
+            "ssh": 'echo "$*" > login; echo ai-brain',
+        }.items():
+            tool = self.dir / name
+            tool.write_text("#!/bin/sh\n" + script + "\n")
+            tool.chmod(0o700)
+        command = [sys.executable, "-B", SKILL / "scripts/mac_ssh.py"]
+        for host, fingerprint in [("1.1.1.1", pin), ("100.64.1.1", pin + "x")]:
+            self.assertNotEqual(self.run_cli(*command, host, fingerprint)[0], 0)
+            self.assertFalse((self.dir / "login").exists())
+        code, out = self.run_cli(*command, "100.64.1.1", pin)
+        self.assertEqual(code, 0, out)
+        login = (self.dir / "login").read_text()
+        for option in ["StrictHostKeyChecking=yes", "ForwardAgent=no",
+                       "PreferredAuthentications=publickey", "brainadmin@100.64.1.1"]:
+            self.assertIn(option, login)
 
     def test_delivery_stops_on_wrong_host_or_failed_login(self):
         guide = (SKILL / "references/console.md").read_text()

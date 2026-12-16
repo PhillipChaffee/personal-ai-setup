@@ -16,6 +16,8 @@ Your model provider receives the messages and code included in each request.
 
 ## Get started
 
+For agent-assisted setup from a Mac, use the [Hetzner brain skill](skills/setup-hetzner-brain/SKILL.md). It stops for private prompts and disk confirmation. The manual alternative follows.
+
 1. Install Tailscale and Goose Desktop on your Mac.
 2. [Set up the brain](docs/setup.md) on a fresh x86-64 Hetzner server. Install Ubuntu with LUKS encryption, join Tailscale and run the setup script. Enter your Together AI key when prompted.
 3. Pair Desktop once. After that, just open the app to chat.
