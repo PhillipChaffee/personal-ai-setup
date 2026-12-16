@@ -157,9 +157,37 @@ touch "$HOME/installed" """)
         self.assertEqual((self.dir / "autoinstall.yaml").read_bytes(), profile.read_bytes())
         self.assertNotEqual(self.run_cli("bash", "-c", snippet)[0], 0)
 
+    def test_console_sends_shift_for_shell_metacharacters(self):
+        import struct
+        sys.path.insert(0, str(self.skill / "scripts"))
+        self.addCleanup(sys.path.pop, 0)
+        from installer_console import Console
+        events = bytearray()
+
+        class Socket:
+            def send(self, data):
+                events.extend(data)
+
+            def recv(self, timeout):
+                return (b"RFB 003.008\n\x01\x01" + bytes(4) +
+                        struct.pack(">HH", 1280, 800) + bytes(20))
+
+        console = Console(Socket())
+        events.clear()
+        for char in "!&*|S":
+            console.press(ord(char))
+        actual = list(struct.iter_unpack(">BBxxI", events))
+        for i, char in enumerate("!&*|S"):
+            self.assertEqual(actual[4*i:4*i+4], [(4, 1, 65505), (4, 1, ord(char)),
+                                                (4, 0, ord(char)), (4, 0, 65505)])
+
     def test_stage_on_verified_target_only(self):
         if sys.platform == "darwin":
             self.skipTest("Requires Ubuntu systemd and GNU coreutils")
+        public = self.dir / "mac.pub"
+        blob = base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0 " + bytes(range(32)))
+        public.write_bytes(b"ssh-ed25519 " + blob)
+        self.env["BRAIN_SSH_PUB"] = str(public)
         command = self.generate()["late-commands"][0]
         target = self.dir / "target"
         for path in ("etc/systemd/system", "opt", "usr/lib/systemd/system"):
@@ -181,6 +209,10 @@ touch "$HOME/installed" """)
         code, out = self.run_cli(*command)
         self.assertEqual(code, 0, out)
         self.assertTrue((dest / "scripts/setup-brain.sh").is_file())
+        self.assertEqual((dest / "brain-ssh.service").read_bytes(),
+                         (self.skill / "assets/brain-ssh.service").read_bytes())
+        for name in ["ssh.socket", "ssh.service"]:
+            self.assertEqual(str((target / "etc/systemd/system" / name).readlink()), "/dev/null")
         self.assertEqual((dest / "scripts/first-boot.sh").read_bytes(),
                          (self.skill / "scripts/first-boot.sh").read_bytes())
         unit = target / "etc/systemd/system/brain-setup.service"
