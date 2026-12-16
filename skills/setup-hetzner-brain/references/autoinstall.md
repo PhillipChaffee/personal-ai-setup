@@ -71,7 +71,7 @@ If no trusted release exists, an authorized remote runner on the same tailnet ca
 | What happened | What to do |
 | --- | --- |
 | Disk is locked | Unlock in Hetzner Console. Tailscale starts afterward. |
-| Setup stopped or timed out | Log in privately. From `/opt/brain-setup` run `sudo bash scripts/first-boot.sh`. The service allows 30 minutes and Tailscale login allows 10. For a dropped paste after SSH is ready, use [private Mac prompts](console.md#private-mac-prompts). |
+| Setup stopped or timed out | Log in privately. Once the original process has stopped, run `sudo bash /opt/brain-setup/scripts/first-boot.sh` from your home directory. Only root can enter the setup directory. The service allows 30 minutes and Tailscale login allows 10. For a dropped paste after SSH is ready, use [private Mac prompts](console.md#private-mac-prompts). |
 | Login appears without setup | Check `sudo systemctl is-active brain-setup.service` and `sudo test -f /opt/brain-setup/.complete`. Never launch a second copy during setup. If no files were staged, use the encrypted Ubuntu path above. |
 | Goose already installed | Use `sudo bash /opt/brain-setup/scripts/check-brain.sh`. Inspect `sudo ss -ltnp` privately. Goose must listen only on the verified tailnet IPv4 address on port 3284. |
 | Bad storage, missing pairing file or unknown existing data | Stop, preserve data and investigate privately. Never generate a replacement pairing key to work around the failure. |
