@@ -142,7 +142,7 @@ account() { mkdir -p "$2"; }
 start_service() { echo "$1" >> "$HOME/services"; }
 """
         (scripts / "common.sh").write_text(common.replace("/etc/personal-ai", str(self.tmp / "etc/keys")))
-        (scripts / "check-brain.sh").symlink_to("/bin/true")
+        (scripts / "check-brain.sh").symlink_to("/usr/bin/true")
         for name in ("setup-brain.sh", "setup-coding.sh"):
             script = (SCRIPTS / name).read_text()
             script = re.sub(r"(?<![\w.])/(?:data|etc/systemd|usr/local|opt)/?",

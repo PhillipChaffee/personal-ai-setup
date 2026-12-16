@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation
 import hmac
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -21,17 +22,35 @@ def check(ok, reason):
         raise SystemExit(reason)
 
 
+def project_key():
+    token = os.getenv("HCLOUD_TOKEN")
+    context = os.getenv("HCLOUD_CONTEXT")
+    check(bool(token) != bool(context), "Set exactly one of HCLOUD_TOKEN or HCLOUD_CONTEXT.")
+    if token:
+        return token.encode()
+    check(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", context), "Invalid context.")
+    # Let hcloud alone open the credentials. Requote even on unrelated config edits.
+    stat = (Path.home() / ".config/hcloud/cli.toml").stat()
+    return f"{context}:{stat.st_dev}:{stat.st_ino}:{stat.st_ctime_ns}:{stat.st_size}".encode()
+
+
 def hcloud(*args, action=False, data=None):
     # Keep CLI config, debug settings and credentials from other projects out.
     # Both output streams of 'server create' may contain the root password.
     with tempfile.TemporaryDirectory() as home:
-        env = dict(HOME=home, PATH=os.environ["PATH"], HCLOUD_TOKEN=os.environ["HCLOUD_TOKEN"])
+        env = dict(HOME=home, PATH=os.environ["PATH"])
+        cmd = ["hcloud", *map(str, args)]
+        if os.getenv("HCLOUD_TOKEN"):
+            env["HCLOUD_TOKEN"] = os.environ["HCLOUD_TOKEN"]
+        else:
+            config = Path.home() / ".config/hcloud/cli.toml"
+            cmd.extend(["--config", str(config), "--context", os.environ["HCLOUD_CONTEXT"],
+                        "--endpoint", "https://api.hetzner.cloud/v1"])
         # Managed runners route HTTPS through their own proxy and trusted CA.
         for key in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy",
                     "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"):
             if key in os.environ:
                 env[key] = os.environ[key]
-        cmd = ["hcloud", *map(str, args)]
         if not action and args[0] != "api":
             cmd.extend(["-o", "json"])
         result = subprocess.run(cmd, env=env, input=data, capture_output=True,
@@ -55,6 +74,8 @@ def quote(args, profile):
     kind = hcloud("server-type", "describe", args.kind)
     iso = hcloud("iso", "describe", args.iso)
     check(kind["architecture"] == "x86" and kind["name"] == args.kind, "Select x86-64.")
+    location = one(kind["locations"], "name", args.location)
+    check(location["available"] is True, "Server type unavailable in this location.")
     media = f"{iso['name']} {iso['description']}".lower()
     check(iso["id"] == args.iso and iso["type"] == "public" and iso["architecture"] == "x86"
           and "server" in media
@@ -76,8 +97,11 @@ def quote(args, profile):
                f"in {args.location}, ISO {args.iso} {iso['name']}, firewall {FIREWALL}, "
                f"monthly gross server {base} + IPv4 {ipv4} = {base+ipv4:.2f} {pricing['currency']}\n"
                f"Ubuntu Autoinstall v2 SHA-256 {autoinstall.digest(profile)}")
-    # Bind the user's quote to this project token without persisting either.
-    code = hmac.digest(os.environ["HCLOUD_TOKEN"].encode(), summary.encode(), "sha256").hex()[:16]
+    trial = os.getenv("BRAIN_RUN")
+    if trial:
+        check(re.fullmatch("[a-z0-9-]{1,48}", trial), "Invalid run ID.")
+        summary += f"\nRun {trial}"
+    code = hmac.digest(project_key(), summary.encode(), "sha256").hex()[:16]
     print(f"{summary}\napproval {code}", flush=True)
     return code
 
@@ -173,8 +197,8 @@ def main():
             cmd.add_argument("approval")
             cmd.add_argument("--firewall-id", type=int)
     args = parser.parse_args()
-    check(sys.platform.startswith("linux"), "Use a remote Linux runner.")
-    check(os.environ.get("HCLOUD_TOKEN"), "Inject HCLOUD_TOKEN via the runner secret store.")
+    check(sys.platform in ("darwin", "linux"), "Use macOS or Linux.")
+    project_key()
     if args.mode == "status":
         inspect(args.id)
         return

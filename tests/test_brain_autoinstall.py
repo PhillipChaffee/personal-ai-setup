@@ -124,6 +124,7 @@ touch "$HOME/installed" """)
         (target / "etc/os-release").write_text('ID=ubuntu\nVERSION_ID="24.04"\n')
         (target / "usr/lib/systemd/system/multi-user.target").write_text("[Unit]\nDescription=Boot\n")
         # Use a disposable target, real archive and real offline systemctl enable.
+        self.fake("uname", "echo x86_64")
         self.fake("findmnt", "echo 253:0")
         self.fake("lsblk", 'echo "$STACK"')
         self.fake("mountpoint", '[[ $2 == "$HOME/target" ]]')
@@ -157,7 +158,7 @@ class FirstBoot(SkillTest):
         (self.dir / "etc").mkdir()
         self.boot = scripts / "first-boot.sh"
         script = source.read_text().replace("$EUID", "0").replace("-t 0", "-n fixture")
-        for directory in ("/etc/", "/data/", "/var/", "/usr/share/"):
+        for directory in ("/var/", "/etc/", "/data/", "/usr/share/"):
             script = script.replace(directory, str(self.dir) + directory)
         self.boot.write_text(script)
         self.env.update(STORAGE="ok", JOIN="ok", SETUP="ok")

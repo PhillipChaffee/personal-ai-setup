@@ -19,7 +19,7 @@ class SkillTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
-        self.env = dict(PATH=f"{tmp.name}:/usr/bin:/bin", HOME=tmp.name,
+        self.env = dict(PATH=f"{tmp.name}:/opt/homebrew/bin:/usr/bin:/bin:/sbin", HOME=tmp.name,
                         HCLOUD_TOKEN="test-only-runner-credential")
 
     def run_cli(self, *args):
@@ -35,7 +35,11 @@ class SkillTest(unittest.TestCase):
 HCLOUD = r"""
 import json, os, sys
 from pathlib import Path
-assert os.environ["HCLOUD_TOKEN"]
+if "--context" in sys.argv:
+    assert sys.argv[sys.argv.index("--context")+1] == "synthetic"
+    assert "HCLOUD_TOKEN" not in os.environ
+else:
+    assert os.environ["HCLOUD_TOKEN"]
 path = Path(__file__).parent / "project"
 state = json.loads(path.read_text())
 for key, expected in state.get("expected_env", {}).items():
@@ -51,7 +55,8 @@ if op in ("server list", "firewall list"):
     result = state[args[0]]
 elif op == "server-type describe":
     result = dict(id=23, name="cx33", architecture=state["arch"], memory=8, cores=4,
-                  disk=state.get("disk", 80))
+                  disk=state.get("disk", 80), locations=[
+                      dict(name="fsn1", available=state.get("available", True))])
 elif op == "iso describe":
     result = dict(id=45, name=state["iso"], description="", architecture="x86",
                   type=state.get("media_type", "public"))
@@ -136,6 +141,31 @@ class Cloud(SkillTest):
         self.assertIn("fsn1", out)
         self.assertFalse(self.project()["writes"])
         return re.search(r"approval ([a-f0-9]{16})\b", out)[1]
+
+    def test_unavailable_location_prevents_purchase(self):
+        approval = self.quote()
+        self.project(available=False)
+        self.cloud("create", *CHOICE, approval, success=False)
+        self.assertFalse(self.project()["writes"])
+
+    def test_explicit_context_rechecks_credential_store_before_purchase(self):
+        del self.env["HCLOUD_TOKEN"]
+        self.env["HCLOUD_CONTEXT"] = "synthetic"
+        config = self.dir / ".config/hcloud/cli.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text("dummy")
+        approval = self.quote()
+        config.write_text("different project")
+        self.cloud("create", *CHOICE, approval, success=False)
+        self.assertFalse(self.project()["writes"])
+
+    def test_repeated_trials_have_distinct_approval_labels(self):
+        self.env["BRAIN_RUN"] = "trial-123"
+        approval = self.quote()
+        self.env["BRAIN_RUN"] = "trial-456"
+        self.assertNotEqual(self.quote(), approval)
+        self.cloud("create", *CHOICE, approval, success=False)
+        self.assertFalse(self.project()["writes"])
 
     def test_preserve_runner_network_settings_without_cli_overrides(self):
         route = dict(HTTPS_PROXY="http://proxy.invalid:8000", no_proxy="localhost",
