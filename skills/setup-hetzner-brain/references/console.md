@@ -64,8 +64,8 @@ In the console verify the authorized runner's **public** key fingerprint with th
   set -eu
   target="brainadmin@$BRAIN_IP"
   name=$(ssh -o HostKeyAlgorithms=ssh-ed25519 -o ForwardAgent=no \
-    -o PreferredAuthentications=publickey "$target" hostname)
-  [[ "$name" == ai-brain ]]
+    -o PreferredAuthentications=publickey "$target" hostname) || exit 1
+  [[ "$name" == ai-brain ]] || exit 1
   scp -o PreferredAuthentications=publickey -o ForwardAgent=no \
     -o HostKeyAlgorithms=ssh-ed25519 -o StrictHostKeyChecking=yes \
     assets/brain-v1.tar.gz "$target:brain-v1.tar.gz"
@@ -123,8 +123,8 @@ On the authorized **Mac or Linux host** with permission for TCP 3284, set `BRAIN
   set -euo pipefail
   observed=$(python3 -c 'import subprocess,sys
 sys.exit(subprocess.run(sys.argv[1:], timeout=12).returncode)' openssl s_client -connect "$BRAIN_IP:3284" </dev/null 2>/dev/null |
-    openssl x509 -noout -fingerprint -sha256)
-  [[ -n "$FINGERPRINT" && "$observed" == *"=$FINGERPRINT" ]]
+    openssl x509 -noout -fingerprint -sha256) || exit 1
+  [[ -n "$FINGERPRINT" && "$observed" == *"=$FINGERPRINT" ]] || exit 1
   echo 'Private TLS certificate matched.'
 )
 ```

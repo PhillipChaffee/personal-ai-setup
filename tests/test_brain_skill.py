@@ -19,7 +19,7 @@ class SkillTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
-        self.env = dict(PATH=f"{tmp.name}:/opt/homebrew/bin:/usr/bin:/bin:/sbin", HOME=tmp.name,
+        self.env = dict(PATH=f"{tmp.name}:/usr/bin:/bin:/sbin:/opt/homebrew/bin", HOME=tmp.name,
                         HCLOUD_TOKEN="test-only-runner-credential")
 
     def run_cli(self, *args):
