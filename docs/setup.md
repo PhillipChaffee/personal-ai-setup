@@ -78,7 +78,7 @@ sudo cut -d= -f2- /etc/personal-ai/pairing.env
 
 ## 5. Pair Goose Desktop
 
-On your Mac, open **Settings → goose Server**. Enable **Use external server**. Enter the printed HTTPS URL, pairing key and certificate fingerprint. If prompted for a remote working directory, enter `/data/goose`. Use the same Desktop release as the brain for the first test.
+On your Mac, open [Settings → Agent → External Backend (ACP)](https://goose-docs.ai/docs/guides/remote-goose-server/). Enable **Use external backend** on 1.50.1. Enter the printed HTTPS URL, pairing key and certificate fingerprint. If prompted for a remote working directory, enter `/data/goose`. Use the same Desktop release as the brain for the first test.
 
 Ask Goose to remember a made-up project name in this conversation. Quit Desktop, reopen the same conversation and ask for the name. On the brain, confirm the chat appears in the five most recent server sessions.
 

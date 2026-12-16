@@ -63,7 +63,7 @@ Have the owner unlock and approve Tailscale privately. Verify [Mac SSH and TLS](
 
 Require running, ISO None, encrypted storage and swap, private listeners, valid and invalid Goose authentication, and Mac certificate verification. Give the owner the server ID, private HTTPS URL, fingerprint, checks and outstanding tests. Only the owner runs `sudo cut -d= -f2- /etc/personal-ai/pairing.env` privately.
 
-Pair Goose Desktop under **Settings → goose Server → Use external server**. Obtain separate approval before billed requests. With approval, test a synthetic chat, reconnect, reboot and unlock, then reopen the same conversation. Verify the server history. The optional `sudo bash /opt/brain-setup/scripts/check-together.sh --allow-charge` is a separate billed request. Never retry automatically. Distinguish observed, owner-reported and skipped checks. Remind the owner to test an encrypted backup.
+Pair Goose Desktop under [Settings → Agent → External Backend (ACP) → Use external backend](https://goose-docs.ai/docs/guides/remote-goose-server/) on Mac 1.50.1. Obtain separate approval before billed requests. With approval, test a synthetic chat, reconnect, reboot and unlock, then reopen the same conversation. Verify the server history. The optional `sudo bash /opt/brain-setup/scripts/check-together.sh --allow-charge` is a separate billed request. Never retry automatically. Distinguish observed, owner-reported and skipped checks. Remind the owner to test an encrypted backup.
 
 ## Common mistakes
 
