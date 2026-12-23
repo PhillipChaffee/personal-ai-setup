@@ -80,6 +80,10 @@ sudo cut -d= -f2- /etc/personal-ai/pairing.env
 
 On your Mac, open [Settings → Agent → External Backend (ACP)](https://goose-docs.ai/docs/guides/remote-goose-server/). Enable **Use external backend** on 1.50.1. Enter the printed HTTPS URL, pairing key and certificate fingerprint. If prompted for a remote working directory, enter `/data/goose`. Use the same Desktop release as the brain for the first test.
 
+Use the Tailscale base URL `https://<Tailscale IPv4>:3284` without `/acp`. Enter the Goose pairing key and the verified TLS certificate fingerprint. Restart Desktop after saving. Quit Desktop before rebooting the server. Reopen it after unlock and a matching Mac TLS check.
+
+On Desktop 1.50.1, choose **Quit** if the external backend is unreachable. **Disable External Backend & Retry** switches to a local backend. If already clicked, re-enable **Use external backend**, verify all three fields and restart Desktop. A new trial has a new address, certificate and pairing key. Check for a connection to the correct private address before sending. Confirm the conversation actually appears on the server.
+
 Ask Goose to remember a made-up project name in this conversation. Quit Desktop, reopen the same conversation and ask for the name. On the brain, confirm the chat appears in the five most recent server sessions.
 
 ```bash

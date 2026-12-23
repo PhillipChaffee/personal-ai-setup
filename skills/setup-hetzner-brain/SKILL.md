@@ -57,13 +57,15 @@ python3 scripts/hetzner.py eject "$SERVER_ID" "$ISO_ID" "$APPROVAL" --installed
 python3 scripts/hetzner.py status "$SERVER_ID"
 ```
 
-Have the owner unlock. On a Mac, use [enroll](references/autoinstall.md) to open Tailscale approval directly in their browser. Never send the link through chat. Verify [Mac SSH and TLS](references/console.md) against console fingerprints. Use [private Mac prompts](references/console.md) for Together.
+Have the owner unlock. On a Mac, use [enroll](references/autoinstall.md) to open Tailscale approval directly in their browser. Never send the link through chat. Verify [Mac SSH and TLS](references/console.md) against console fingerprints. Use [private Mac prompts](references/console.md) for Together and owner-only pairing. The Mac launcher closes its own window on success.
 
 ## Verify and hand off
 
 Require running, ISO None, encrypted storage and swap, private listeners, valid and invalid Goose authentication, and Mac certificate verification. Give the owner the server ID, private HTTPS URL, fingerprint, checks and outstanding tests. Only the owner runs `sudo cut -d= -f2- /etc/personal-ai/pairing.env` privately.
 
-Pair Goose Desktop under [Settings → Agent → External Backend (ACP) → Use external backend](https://goose-docs.ai/docs/guides/remote-goose-server/) on Mac 1.50.1. Obtain separate approval before billed requests. With approval, test a synthetic chat, reconnect, reboot and unlock, then reopen the same conversation. Verify the server history. The optional `sudo bash /opt/brain-setup/scripts/check-together.sh --allow-charge` is a separate billed request. Never retry automatically. Distinguish observed, owner-reported and skipped checks. Remind the owner to test an encrypted backup.
+Pair Goose Desktop under [Settings → Agent → External Backend (ACP) → Use external backend](https://goose-docs.ai/docs/guides/remote-goose-server/) on Mac 1.50.1. Follow [Desktop reconnect](references/console.md) after saving or rebooting. At an external backend error choose **Quit**. The default retry disables the remote connection.
+
+Obtain separate approval before billed requests. With approval, test a synthetic chat, reconnect, reboot and unlock, then reopen the same conversation. Verify the server history. The optional `sudo bash /opt/brain-setup/scripts/check-together.sh --allow-charge` is a separate billed request. Never retry automatically. Distinguish observed, owner-reported and skipped checks. Remind the owner to test an encrypted backup.
 
 ## Common mistakes
 

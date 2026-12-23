@@ -19,13 +19,21 @@ Require hostname ai-brain and listeners on the verified Tailscale IPv4 only for 
 
 To move from the web console to Mac Terminal, press Enter at the empty hidden Together prompt to stop setup. An empty-key error is expected. Wait for it to exit, including the final return-to-login prompt. Confirm the original setup has stopped and `systemctl is-active brain-setup` reports inactive or failed. Never start two copies.
 
-After verifying the hostname above, have the owner run this in a private Mac Terminal from the skill directory. Use the Ubuntu administrator password at sudo and paste the Together key only at the hidden provider prompt.
+After verifying the hostname above, open a separate owner window from the skill directory. Run `python3 scripts/mac_prompt.py together "$BRAIN_IP" "$SSH_PIN"`. Use the Ubuntu administrator password at sudo and paste the Together key only at the hidden provider prompt. Press Return after the checks. The window closes automatically on success. If hidden, use Command-Tab to switch to Terminal. Check for a running copy before retrying.
+
+If Terminal automation is unavailable, the owner can run this directly in a private Terminal instead.
 
 ```bash
 python3 scripts/mac_ssh.py --tty "$BRAIN_IP" "$SSH_PIN" 'sudo bash /opt/brain-setup/scripts/first-boot.sh'
 ```
 
-For pairing, only the owner runs `python3 scripts/mac_ssh.py --tty "$BRAIN_IP" "$SSH_PIN" 'sudo cut -d= -f2- /etc/personal-ai/pairing.env'` in private. Close the window after copying the key into Desktop. Keep credentials out of command arguments, chat, recordings and logs.
+For a separate pairing window, only the owner runs `python3 scripts/mac_prompt.py pair "$BRAIN_IP" "$SSH_PIN"`. Press Return to reveal the key privately, copy it into Desktop, then press Return again to close. As a manual fallback, only the owner runs `python3 scripts/mac_ssh.py --tty "$BRAIN_IP" "$SSH_PIN" 'sudo cut -d= -f2- /etc/personal-ai/pairing.env'` in private. Close the window after copying the key into Desktop. Keep credentials out of command arguments, chat, recordings and logs.
+
+### Desktop reconnect
+
+Use the Tailscale base URL `https://<Tailscale IPv4>:3284` without `/acp`. Enter the Goose pairing key and the verified TLS certificate fingerprint. Restart Desktop after saving. Quit Desktop before rebooting the server. Reopen it after unlock and a matching Mac TLS check.
+
+On Desktop 1.50.1, choose **Quit** if the external backend is unreachable. **Disable External Backend & Retry** switches to a local backend. If already clicked, re-enable **Use external backend**, verify all three fields and restart Desktop. A new trial has a new address, certificate and pairing key. Check for a connection to the correct private address before sending. Confirm the conversation actually appears on the server.
 
 ### Mac agent unavailable
 

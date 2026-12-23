@@ -14,13 +14,15 @@ The [Ubuntu installer](https://canonical-subiquity.readthedocs-hosted.com/en/lat
 
 ### Private Mac entry
 
-Use the same project and ledger as the purchase. Before SSH is available these commands use the identified server's private Hetzner console. The agent can open a separate Mac Terminal for the owner with the command ready. Never record or inspect that window. Keep API tokens out of launchers.
+Use the same project and ledger as the purchase. Before SSH is available these commands use the identified server's private Hetzner console. Use the Mac prompt launcher below for a dedicated window. It closes only its own single idle tab after success. On error, read the message before pressing Return. If macOS hides the prompt, switch to Terminal with Command-Tab. Check the existing prompt before retrying. Never record or inspect that window. Keep API tokens out of launchers.
 
-**At Profile configuration** on Ubuntu Server 24.04.3 with US keyboard and English defaults, use `brain` for Your name, `ai-brain` for the server and `brainadmin` for the username. Tab to the first empty password field. Leave both password fields empty. Stop other console input. In a private Mac Terminal from the skill directory run
+**At Profile configuration** on Ubuntu Server 24.04.3 with US keyboard and English defaults, use `brain` for Your name, `ai-brain` for the server and `brainadmin` for the username. Tab to the first empty password field. Leave both password fields empty. Stop other console input. With the same named HCLOUD_CONTEXT, run from the skill directory
 
 ```bash
-python3 scripts/hetzner.py identity "$SERVER_ID" "$ISO_ID" "$APPROVAL"
+python3 scripts/mac_prompt.py identity "$SERVER_ID" "$ISO_ID" "$APPROVAL"
 ```
+
+If Terminal automation is unavailable, the owner can run `python3 scripts/hetzner.py identity "$SERVER_ID" "$ISO_ID" "$APPROVAL"` privately in their own configured terminal instead. Use one method only.
 
 The owner enters the new Ubuntu password twice at hidden Mac prompts. Use a unique password manager value of 12–64 printable ASCII characters without spaces. Keep this for sudo. The helper checks the expected screen before prompting and again before sending keystrokes. Verify Ubuntu proceeds. If interrupted, inspect the private screen before doing anything else. Never send credentials to an uncertain screen. Use manual typing for other layouts. Web console paste can drop or change input.
 
