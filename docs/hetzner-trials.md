@@ -99,3 +99,35 @@ Both platforms reproduced the generic release. SHA-256 values follow.
 | Mac keyed user data, 16,320 bytes | `722287b52e5791a1e13d52015485c838322017623a849ed1fd8a5818cfcd8a33` |
 
 Use the fresh quote for the actual public key on every deployment.
+
+## Trial 8
+
+On December 22, 2026, a fresh CPX32 in Helsinki used commit a2cbacf and the 16,320-byte keyed profile above. The project was empty before purchase. The operator verified the empty firewall before boot, used ISO 122900 and waited for the language menu after an early load stopped. The guarded loader reached guided storage. The operator matched the sole 152.589 GiB disk to the disposable server, used the approved synthetic LUKS passphrase and confirmed erasure. The owner set the Ubuntu password through Mac Terminal. Ubuntu completed installation and the helper confirmed ISO removal at the media prompt.
+
+After unlock, the skill opened Tailscale approval in the Mac browser. The owner approved the new device. The console and Mac SSH fingerprints matched and both ends reported the same Tailscale machine ID. The operator verified key-only private access without agent forwarding, masked stock SSH, encrypted root on LVM inside LUKS and a swap file on root. After stopping the empty console prompt and confirming setup had exited, the owner entered the Together key privately in Mac Terminal. The installed release completed without manual repairs or test overrides.
+
+### Automatic Desktop pairing and persistence
+
+Goose 1.51.0 and private SSH listened only on the Tailscale IPv4 address. Public IPv4 and IPv6 attempts to ports 22 and 3284 timed out during installation, with Goose running and after reboot. The Mac matched the certificate from pinned SSH and rejected a changed fingerprint. An invalid key returned HTTP 401 before and after reboot. Authenticated ACP initialization passed.
+
+With Desktop 1.50.1 quit and the normal Mac profile unpaired, the owner entered the Ubuntu password once for automatic pairing. The helper saved the pairing and opened Desktop. No manual key copy, directory change or temporary home was needed. The separate verification command passed after pairing, after restarting Desktop and after rebooting the server. The installed offline provider check passed before chatting, before and after repeating base setup, and after the final turn.
+
+Repeating base setup preserved the certificate and pairing. With the server confirmed off, the Mac still briefly listed the peer as online, but verification failed. After power-on and one unlock the boot ID changed. Both private services started automatically, first boot was skipped and no coding service was installed. The machine ID, address and both fingerprints were unchanged.
+
+The owner reported Maple 47 for the initial message, after restarting Desktop and after rebooting the brain. Read-only checks found one populated session with one initial prompt, two follow-ups and three assistant text replies in order. Its 11 records also included a tool request, a tool response and three other user-role records. Session metadata confirmed Together and GLM-5.3-Flash. Four message records named that provider and model. The exact number of billed calls is unknown. No separate inference probe ran.
+
+The migrated provider and model fields matched and both original flat defaults were absent. The credential directory was root-owned mode 700 and both files were root-owned mode 600. All private Mac Terminal launches reported success without needing manual window cleanup.
+
+### Rejection and recovery
+
+With Desktop quit between cases, the operator changed only the verified disposable pairing. A changed certificate fingerprint produced a startup warning reported by the owner. The Mac had no established Goose connection and the skill rejected the saved settings. The operator restored the verified fingerprint.
+
+For a real disconnect, temporary systemd timers stopped and restarted only the trial server's Tailscale daemon. Neither the Mac network nor shared policy changed. The owner saw the startup warning. The Mac showed the peer offline and verification stopped. After automatic recovery, verification accepted the credentials but correctly reported no Desktop connection. Reopening Desktop restored the original verified pairing on the same boot.
+
+With the correct certificate and a deliberately invalid pairing key, both machines showed an established TCP connection. The owner confirmed a warning, and the skill rejected ACP initialization. A socket alone cannot prove authentication. The external backend stayed enabled during the failure tests. No chat was sent to test an error.
+
+### Trial 8 cleanup and cost
+
+The wrong-key warning blocked normal quit and a termination request. The operator verified the specific trial process, its child connection and sole dialog, then force-quit that launch. After confirming the app was closed, the operator cleared the matching trial backend and verified that it was disabled. No Keychain reset or change to Terminal preferences was needed.
+
+Deletion removed the server, both auto-delete primary IPs and the empty labeled firewall. All 14 inventory categories were empty on repeated checks. The cleanup timer was retired. The trial took one started hour, about USD 0.058. The updated estimate for 19 started hours across eight trials is USD 1.10 before model charges. No invoice was queried.
