@@ -17,7 +17,7 @@ Require hostname ai-brain and listeners on the verified Tailscale IPv4 only for 
 
 ### Private Mac prompts
 
-If the web console drops a paste, press Enter at the empty hidden Together prompt to stop setup. Wait for it to exit, including the final return-to-login prompt. Confirm the original setup has stopped and `systemctl is-active brain-setup` reports inactive or failed. Never start two copies.
+To move from the web console to Mac Terminal, press Enter at the empty hidden Together prompt to stop setup. An empty-key error is expected. Wait for it to exit, including the final return-to-login prompt. Confirm the original setup has stopped and `systemctl is-active brain-setup` reports inactive or failed. Never start two copies.
 
 After verifying the hostname above, have the owner run this in a private Mac Terminal from the skill directory. Use the Ubuntu administrator password at sudo and paste the Together key only at the hidden provider prompt.
 

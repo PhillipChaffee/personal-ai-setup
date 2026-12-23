@@ -184,6 +184,15 @@ class Cloud(SkillTest):
             self.assertNotIn("invalid choice", out)
         self.assertEqual(len(self.project()["writes"]), 4)
 
+    def test_mac_console_rejects_wrong_stages_before_console_request(self):
+        code = self.quote()
+        self.cloud("create", *CHOICE, code)
+        for args in [("enroll", "77", code), ("identity", "77", "46", code),
+                     ("enroll", "77", "wrong"), ("identity", "78", "45", code)]:
+            out = self.cloud(*args, success=False)
+            self.assertNotIn("invalid choice", out)
+        self.assertEqual(len(self.project()["writes"]), 4)
+
     def test_first_boot_has_firewall_and_iso(self):
         out = self.cloud("create", *CHOICE, self.quote())
         self.assertIn("77", out)

@@ -42,7 +42,7 @@ joined() {
 }
 if ! joined; then
   echo "Authorize ai-brain privately using the Tailscale link below."
-  tailscale up --hostname=ai-brain --ssh=false --timeout=10m
+  tailscale up --hostname=ai-brain --ssh=false --timeout=10m --qr --qr-format=large
 fi
 joined
 [[ -n $(tailscale ip -4) ]] || exit 1

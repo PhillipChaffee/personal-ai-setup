@@ -1,9 +1,13 @@
 """Load a verified profile only at a recognized fresh Subiquity language screen."""
+from contextlib import contextmanager
+import getpass
 import hashlib
 import re
 import struct
+import subprocess
 import sys
 import time
+import warnings
 
 
 def command(sha):
@@ -50,25 +54,28 @@ class Console:
     def number(self, n):
         return int.from_bytes(self.read(n), "big")
 
-    def header(self, rows=144):
-        # Only inspect a fixed crop. Do not save or print console contents.
+    def frame(self, rows):
+        # Keep pixels in memory only. Retain only the requested rows.
         require(self.size == (1280, 800))
-        self.ws.send(struct.pack(">BBHHHH", 3, 0, 0, 0, 1280, 800))
+        self.ws.send(struct.pack(">BBHHHH", 3, 0, 0, 0, 1280, rows))
         require(self.number(1) == 0)
         self.read(1)
-        pixels = bytearray(1280 * 160 * 2)
+        pixels = bytearray(1280 * rows * 2)
         for _ in range(self.number(2)):
             x, y, w, h = struct.unpack(">HHHH", self.read(8))
             require(self.number(4) == 0 and x + w <= 1280 and y + h <= 800)
             frame = self.read(w * h * 2)
-            for row in range(min(h, 160-y)):
+            for row in range(min(h, rows-y)):
                 start = ((y + row) * 1280 + x) * 2
                 pixels[start:start+w*2] = frame[row*w*2:(row+1)*w*2]
-        return hashlib.sha256(pixels[:1280 * 2 * rows]).hexdigest()
+        return bytes(pixels)
+
+    def header(self, rows=144):
+        return hashlib.sha256(self.frame(rows)).hexdigest()
 
     def press(self, key):
         # Hetzner maps keysyms to physical US keys. Send Shift explicitly.
-        shifted = chr(key) in "!&*|S"
+        shifted = chr(key).isupper() or chr(key) in '~!@#$%^&*()_+{}|:"<>?'
         if shifted:
             self.ws.send(struct.pack(">BBxxI", 4, 1, 65505))
         self.ws.send(struct.pack(">BBxxIBBxxI", 4, 1, key, 4, 0, key))
@@ -77,7 +84,8 @@ class Console:
         time.sleep(.04)
 
 
-def load(info, sha):
+@contextmanager
+def connection(info):
     try:
         from websockets.sync.client import connect
     except ImportError:
@@ -86,20 +94,83 @@ def load(info, sha):
     try:
         with connect(info["wss_url"], subprotocols=["binary"], proxy=None,
                      open_timeout=10, close_timeout=2, max_size=4_000_000) as ws:
-            console = Console(ws)
-            if console.header(80) == "a69c3d2c019f2a370b9d673781c5af134807cbf829218898280abf9be657dcb9":
-                print("Guided storage detected. No input sent. Verify the disk privately.")
-                return
-            require(console.header() == "afde34f609f25e295581e71f77ceeebb33cc691a28831cbdcf23e2bcbaa806d7")
-            console.press(65471)  # F2
-            time.sleep(1)
-            require(console.header() == "1f2b7f2120d6af45bcd1673364142e4a452582e5de4aa124686924b2813fdc0d")
-            for char in command(sha):
-                console.press(ord(char))
-            time.sleep(.6)
-            console.press(65293)
-            time.sleep(1)
-            print("Profile load requested. Verify Guided storage configuration before continuing.")
+            yield Console(ws)
     except Exception:
         # Exceptions can include the temporary console URL.
         sys.exit("Console connection failed. Inspect the installer before retrying.")
+
+
+def load(info, sha):
+    with connection(info) as console:
+        if console.header(80) == "a69c3d2c019f2a370b9d673781c5af134807cbf829218898280abf9be657dcb9":
+            print("Guided storage detected. No input sent. Verify the disk privately.")
+            return
+        require(console.header() == "afde34f609f25e295581e71f77ceeebb33cc691a28831cbdcf23e2bcbaa806d7")
+        console.press(65471)  # F2
+        time.sleep(1)
+        require(console.header() == "1f2b7f2120d6af45bcd1673364142e4a452582e5de4aa124686924b2813fdc0d")
+        for char in command(sha):
+            console.press(ord(char))
+        time.sleep(.6)
+        console.press(65293)
+        time.sleep(1)
+        print("Profile load requested. Verify Guided storage configuration before continuing.")
+
+
+# Ubuntu 24.04.3, brain / ai-brain / brainadmin, first blank password focused.
+IDENTITY_SCREEN = "8a34eb18e8a19479115e3b4c106960ef662ff52f4d8f3f105e2aa838607c32f2"
+
+
+def require_identity(console):
+    # Sample across the blinking cursor. Never accept a partial match.
+    for _ in range(6):
+        if console.header(320) == IDENTITY_SCREEN:
+            return
+        time.sleep(.2)
+    sys.exit("Expected the first empty password field. Inspect the private console.")
+
+
+def identity(console):
+    """Only the owner runs this in an unrecorded, interactive Mac Terminal."""
+    require(sys.stdin.isatty())
+    require_identity(console)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        password = getpass.getpass("New Ubuntu password for brainadmin (hidden): ")
+        if not re.fullmatch(r"[!-~]{12,64}", password):
+            sys.exit("Use 12–64 printable US ASCII characters without spaces for console entry.")
+        if getpass.getpass("Repeat password (hidden): ") != password:
+            sys.exit("Passwords differed. Nothing sent.")
+    require_identity(console)
+    for _ in range(2):
+        for char in password:
+            console.press(ord(char))
+        console.press(65289)  # Tab
+        time.sleep(.3)
+    console.press(65293)
+    print("Credentials submitted. Verify installation progress before continuing.")
+
+
+def open_login(urls):
+    if len(urls) != 1 or not re.fullmatch(r"https://login\.tailscale\.com/a/[a-zA-Z0-9_-]{8,128}", urls[0]):
+        sys.exit("Expected one Tailscale sign-in code. Check the private console.")
+    # Pass a validated URL over stdin. Never put the one-time link in argv.
+    subprocess.run(["/usr/bin/osascript", "-"], input=f'open location "{urls[0]}"\n',
+                   text=True, capture_output=True, check=True, timeout=15)
+
+
+def private(info, mode):
+    with connection(info) as console:
+        if mode == "identity":
+            identity(console)
+            return
+        require(mode == "enroll")
+        try:
+            from PIL import Image
+            import zxingcpp
+        except ImportError:
+            sys.exit("Install Pillow and zxing-cpp in the console environment.")
+        image = Image.frombytes("RGB", console.size, console.frame(800), "raw", "BGR;16")
+        codes = zxingcpp.read_barcodes(image, formats=zxingcpp.BarcodeFormat.QRCode)
+        open_login([code.text for code in codes])
+        print("Approve only the expected ai-brain in your Mac browser.")

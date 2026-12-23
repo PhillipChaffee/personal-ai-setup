@@ -50,14 +50,14 @@ On the identified fresh server, allow the ISO to reach the language menu. Follow
 python3 scripts/hetzner.py load "$SERVER_ID" "$ISO_ID" "$APPROVAL" --fresh
 ```
 
-Confirm guided storage appears. Hand the console to the owner for LUKS, review of the exact disk, erase confirmation and identity. Only eject after Ubuntu reports successful installation and asks to remove media.
+Confirm guided storage appears. Hand the console to the owner for LUKS, review of the exact disk and erase confirmation. For identity, use [private Mac entry](references/autoinstall.md) at the first empty password field. Only eject after Ubuntu reports successful installation and asks to remove media.
 
 ```bash
 python3 scripts/hetzner.py eject "$SERVER_ID" "$ISO_ID" "$APPROVAL" --installed
 python3 scripts/hetzner.py status "$SERVER_ID"
 ```
 
-Have the owner unlock and approve Tailscale privately. Verify [Mac SSH and TLS](references/console.md) against console fingerprints. The owner enters Together credentials directly at the hidden prompt.
+Have the owner unlock. On a Mac, use [enroll](references/autoinstall.md) to open Tailscale approval directly in their browser. Never send the link through chat. Verify [Mac SSH and TLS](references/console.md) against console fingerprints. Use [private Mac prompts](references/console.md) for Together.
 
 ## Verify and hand off
 

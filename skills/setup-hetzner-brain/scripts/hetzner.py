@@ -193,6 +193,12 @@ def main():
     loader.add_argument("iso", type=int)
     loader.add_argument("label")
     loader.add_argument("--fresh", required=True, action="store_true")
+    for mode in ("identity", "enroll"):
+        private = commands.add_parser(mode, help="Private Mac handoff on the verified brain")
+        private.add_argument("id", type=int)
+        if mode == "identity":
+            private.add_argument("iso", type=int)
+        private.add_argument("label")
     for mode in ("quote", "create"):
         cmd = commands.add_parser(mode)
         cmd.add_argument("kind")
@@ -209,6 +215,13 @@ def main():
         return
     if args.mode == "eject":
         eject(args)
+        return
+    if args.mode in ("identity", "enroll"):
+        check(inspect(args.id) == (args.label, getattr(args, "iso", None)),
+              "Unexpected server label or installation stage.")
+        check(sys.platform == "darwin", "Use the owner's Mac for private prompts.")
+        import installer_console
+        installer_console.private(hcloud("server", "request-console", args.id), args.mode)
         return
     profile = autoinstall.release()["user-data"]
     if args.mode == "load":

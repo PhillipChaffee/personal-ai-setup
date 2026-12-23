@@ -8,9 +8,29 @@ The [Ubuntu installer](https://canonical-subiquity.readthedocs-hosted.com/en/lat
 
    For a different ISO or display, use F2 at the verified language menu only. In the private installer shell run `curl -qfsS --noproxy '*' -m 10 -o /tmp/profile http://169.254.169.254/hetzner/v1/userdata` and `sha256sum /tmp/profile`. Require an exact match to the saved quote. Check /autoinstall.yaml is absent and no writes have begun before `cp -i /tmp/profile /autoinstall.yaml && snap restart subiquity`. Never overwrite an existing file. Confirm guided storage before continuing.
 2. Confirm the **new, empty built-in disk** matches the approved server and capacity. Reject extra disks or unexpected data. Have the owner choose the whole disk, LVM and **Encrypt the LVM group with LUKS**. Verify `/` is inside LUKS before approving the erase. Small boot partitions remain outside. The owner enters a private passphrase and stores a recovery copy off-server.
-3. On the identity screen set hostname `ai-brain` and create the administrator `brainadmin`. The owner chooses a private login password. Keep the web console open. The keyed install restricts OpenSSH to brainadmin over Tailscale.
+3. On the identity screen set hostname `ai-brain` and create the administrator `brainadmin`. Use [private Mac entry](#private-mac-entry) below or have the owner type directly into Ubuntu. Keep the web console available for recovery. The keyed install restricts OpenSSH to brainadmin over Tailscale.
 4. Ubuntu checks the target's encrypted backing and installs the packaged files into `/opt/brain-setup`. Wait for installation success. At **Reboot Now** or the remove-media prompt, use the guarded ejection step in [the skill](../SKILL.md). The owner finishes the reboot and unlocks the disk.
-5. On the first console, wait for the Tailscale link. Open it privately and approve the correct device. Enter the Together project key at the hidden prompt. Wait for the private URL, SHA-256 fingerprint and **Goose server checks passed**. Never paste keys, sign-in links or screenshots into chat. Press Enter to return to login.
+5. Wait for Tailscale sign-in and use the Mac enrollment command below or open the displayed link privately. Approve only the expected device. Use [private Mac prompts](console.md#private-mac-prompts) for Together or type directly at the hidden prompt. Wait for the private URL, SHA-256 fingerprint and **Goose server checks passed**. Never paste keys, sign-in links or screenshots into chat. Press Enter to return to login.
+
+### Private Mac entry
+
+Use the same project and ledger as the purchase. Before SSH is available these commands use the identified server's private Hetzner console. The agent can open a separate Mac Terminal for the owner with the command ready. Never record or inspect that window. Keep API tokens out of launchers.
+
+**At Profile configuration** on Ubuntu Server 24.04.3 with US keyboard and English defaults, use `brain` for Your name, `ai-brain` for the server and `brainadmin` for the username. Tab to the first empty password field. Leave both password fields empty. Stop other console input. In a private Mac Terminal from the skill directory run
+
+```bash
+python3 scripts/hetzner.py identity "$SERVER_ID" "$ISO_ID" "$APPROVAL"
+```
+
+The owner enters the new Ubuntu password twice at hidden Mac prompts. Use a unique password manager value of 12–64 printable ASCII characters without spaces. Keep this for sudo. The helper checks the expected screen before prompting and again before sending keystrokes. Verify Ubuntu proceeds. If interrupted, inspect the private screen before doing anything else. Never send credentials to an uncertain screen. Use manual typing for other layouts. Web console paste can drop or change input.
+
+**After ISO ejection and disk unlock**, when the Tailscale sign-in QR code appears, run this on the authorized Mac with the [QR dependencies](cli.md) installed
+
+```bash
+python3 scripts/hetzner.py enroll "$SERVER_ID" "$APPROVAL"
+```
+
+The helper reads one code in memory and opens the validated Tailscale login page in the default browser. The owner checks the account and device before approving. The browser may retain history. If decoding fails, use the private web console. Confirm the resulting peer and SSH fingerprint independently. Never forward the URL, code or console image.
 
 ## Package mirror errors
 

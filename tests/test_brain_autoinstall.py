@@ -285,7 +285,7 @@ esac""",
         self.fake_host_key()
         calls = self.launch(True)
         self.assertIn("ufw allow in on tailscale0 to any port 22 proto tcp", calls)
-        self.assertLess(calls.index("tailscale up --hostname=ai-brain --ssh=false --timeout=10m"),
+        self.assertLess(calls.index("tailscale up --hostname=ai-brain --ssh=false --timeout=10m --qr --qr-format=large"),
                         calls.index("systemctl enable --now brain-ssh.service"))
 
     def fake_host_key(self):

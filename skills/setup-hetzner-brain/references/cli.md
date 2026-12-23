@@ -4,7 +4,7 @@
 
 Check Python 3.10+, `hcloud version`, `hcloud api --help`, `ssh`, `ssh-keyscan`, `openssl` and Tailscale before installing anything. Use `tailscale status --json` privately to check BackendState is Running. Check Goose Desktop is available on the Mac. The Mac may be Apple silicon. Only the brain must be x86-64. FileVault is optional.
 
-Use an isolated Python environment for the console client if needed. Install `python3 -m pip install 'websockets>=15,<18'` there. Use an existing current hcloud or install `brew install hcloud` on the Mac if authorized.
+Use an isolated Python environment for the console client if needed. Install `python3 -m pip install 'websockets>=15,<18'` there. For direct Mac browser enrollment add `python3 -m pip install 'Pillow>=11' 'zxing-cpp>=3,<4'`. Use an existing current hcloud or install `brew install hcloud` on the Mac if authorized.
 
 In [Hetzner Console](https://console.hetzner.com/) use a dedicated project and a [read/write token](https://docs.hetzner.com/cloud/api/getting-started/generating-api-token/). Choose exactly one method.
 
