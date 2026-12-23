@@ -65,7 +65,7 @@ Require running, ISO None, encrypted storage and swap, private listeners, valid 
 
 Pair Goose Desktop under [Settings → Agent → External Backend (ACP) → Use external backend](https://goose-docs.ai/docs/guides/remote-goose-server/) on Mac 1.50.1. Set **Remote Working Directory** to `/data/goose` even if labeled optional. Follow [Desktop reconnect](references/console.md) after saving or rebooting. At an external backend error choose **Quit**. The default retry disables the remote connection.
 
-Obtain separate approval before billed requests. With approval, test a synthetic chat, reconnect, reboot and unlock, then reopen the same conversation. Verify the server history. The optional `sudo bash /opt/brain-setup/scripts/check-together.sh --allow-charge` is a separate billed request. Never retry automatically. Distinguish observed, owner-reported and skipped checks. Remind the owner to test an encrypted backup.
+Obtain separate approval before billed requests. Explain that one Desktop message can trigger multiple provider requests through tools or automatic naming. If the owner sets a strict request limit, proceed only when that limit can be enforced. With approval, test a synthetic chat, reconnect, reboot and unlock, then reopen the same conversation. Verify the server history. The optional `sudo bash /opt/brain-setup/scripts/check-together.sh --allow-charge` is a separate billed request. If the probe reports changed defaults, check the active session model instead of overwriting configuration. Never retry automatically. Distinguish observed, owner-reported and skipped checks. Remind the owner to test an encrypted backup.
 
 ## Common mistakes
 

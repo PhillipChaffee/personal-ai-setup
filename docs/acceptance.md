@@ -6,11 +6,13 @@ Use synthetic prompts and a disposable GitHub repo. Record the commit, client an
 
 ## Base · Goose Desktop on my Mac
 
-- [ ] **A1 · Start clean.** Install on a fresh encrypted brain. Connect Desktop over Tailscale with the printed certificate fingerprint. No coding agent, local model key or GitHub account is required.
-- [ ] **A2 · Prove the remote session.** Send “Our test project is Maple 47. Reply with its name.” Confirm a real answer and find the chat in the brain's session history. A successful health check alone is insufficient.
-- [ ] **A3 · Resume.** Quit Desktop, reopen the same chat and ask “What is the test project?” It answers “Maple 47” and each turn appears once.
+- [x] **A1 · Start clean.** Install on a fresh encrypted brain. Connect Desktop over Tailscale with the printed certificate fingerprint. No coding agent, local model key or GitHub account is required.
+- [x] **A2 · Prove the remote session.** Send “Our test project is Maple 47. Reply with its name.” Confirm a real answer and find the chat in the brain's session history. A successful health check alone is insufficient.
+- [x] **A3 · Resume.** Quit Desktop, reopen the same chat and ask “What is the test project?” It answers “Maple 47” and each turn appears once.
 - [ ] **A4 · Reject unauthorized access.** A wrong pairing key, mismatched fingerprint and disconnected Tailscale each fail visibly. No silent local fallback. Public access to SSH and Goose is blocked.
-- [ ] **A5 · Maintain.** Rerun base setup, reboot, unlock once in the web console and repeat A3. The same pairing still works. There is no prompt to erase a disk. No coding service is installed by the base.
+- [x] **A5 · Maintain.** Rerun base setup, reboot, unlock once in the web console and repeat A3. The same pairing still works. There is no prompt to erase a disk. No coding service is installed by the base.
+
+[Trial 7 evidence](hetzner-trials.md#trial-7) covers A1, A2, A3 and A5. The Mac rejected a changed TLS fingerprint and the private endpoint rejected a wrong key. Public probes timed out. A4 remains open for direct Desktop errors under each failure and a deliberate Tailscale disconnect. Desktop's default retry can switch to local mode. Choose Quit if the private server is unavailable.
 
 ## Optional · Remote coding
 

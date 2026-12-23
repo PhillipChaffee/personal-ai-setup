@@ -40,6 +40,6 @@ herdr --remote herdr@ai-brain
 
 ## Status
 
-Offline tests passed. Goose restored a chat after a local restart using a simulated model. [Live checks](docs/acceptance.md) on Mac, Hetzner and GitHub are still pending.
+A [live Hetzner trial](docs/hetzner-trials.md) verified encrypted installation, private Mac access and automatic service startup after unlocking. The owner confirmed a real Goose reply and recall after both a Desktop restart and a server reboot. See [acceptance checks](docs/acceptance.md) for the full test plan. Remote coding remains unverified.
 
 [MIT license](LICENSE)

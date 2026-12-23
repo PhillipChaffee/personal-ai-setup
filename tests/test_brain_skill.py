@@ -416,6 +416,11 @@ class Discovery(SkillTest):
         self.assertIn("Invalid directory path", guide)
         self.assertIn("Disable External Backend & Retry", guide)
 
+    def test_desktop_billing_is_not_assumed_to_be_one_request_per_message(self):
+        guide = (SKILL / "SKILL.md").read_text()
+        self.assertIn("multiple provider requests", guide)
+        self.assertIn("request limit", guide)
+
     def test_runner_installs_only_an_archive_matching_checksums(self):
         cli = SKILL / "references/cli.md"
         snippet = re.findall(r'```bash\n(.*?)```', cli.read_text(), re.S)[0]
