@@ -69,7 +69,7 @@ The Mac suite passed 75 of 76 cases after the billing guidance change. The only 
 
 ### Cleanup and cost
 
-The operator quit Goose and cleared only the disposable external pairing after matching the exact trial URL, certificate, directory and field names. The trial timer was retired. Deletion removed the final server, its two auto-delete primary IPs and the labeled firewall. Repeated checks found all 14 Hetzner inventory categories empty. There were no trial-specific policy changes.
+The operator quit Goose and cleared only the disposable external pairing after matching the exact trial URL, certificate, directory and field names. The trial timer was retired. Deletion removed the final server, its two auto-delete primary IPs and the labeled firewall. Repeated checks found all 14 Hetzner inventory categories empty. The owner removed the final machine in the Tailscale admin console. With Tailscale running, both December 22 peer IDs and addresses were absent from the Mac. There were no trial-specific policy changes.
 
 The first five trials accounted for about 15 started hours. Trial 6 used one more and trial 7 used two. At the quoted gross USD 0.0579 per started hour for the server and IPv4 combined, the campaign estimate is about USD 1.04. This excludes provider charges. No invoice was queried.
 
