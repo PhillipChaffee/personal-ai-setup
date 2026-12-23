@@ -44,6 +44,8 @@ class MacHandoff(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 self.console.identity(screen)
             self.assertNotIn(secret, output.getvalue())
+            self.assertIn("separate", output.getvalue())
+            self.assertIn("Together", output.getvalue())
             self.assertEqual([c.args[0] for c in screen.press.call_args_list],
                              [*map(ord, secret), 65289, *map(ord, secret), 65289, 65293])
 

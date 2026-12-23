@@ -35,6 +35,22 @@ The ten-minute Tailscale prompt expired. The operator checked that the service h
 
 [Canonical's documented search order](https://canonical-subiquity.readthedocs-hosted.com/en/latest/tutorial/providing-autoinstall.html) explains why the live-root file takes precedence. [NoCloud's seed layout](https://docs.cloud-init.io/en/latest/reference/datasources/nocloud.html) differs from Hetzner's userdata URL. Separately, inspection of the newer 24.04.5 ISO found its embedded NoCloud seed. A local QEMU boot with cloud-config-url issued five requests to a simulated endpoint. That experiment did not establish reliable autoinstall and is outside the deployment path.
 
+## Mac handoff trials on December 22
+
+Both purchases used the same plan, price and ISO as above. Each began with an empty Hetzner project, a distinct run label, a private ledger and a local deletion timer. An installer-only test override disabled paid session naming. The override is absent from the distribution.
+
+### Trial 6
+
+At e370719 the keyed profile matched trial 5. The loader reached guided storage. The installed system used LVM inside LUKS. Ubuntu finished, the ISO detached and the disk unlocked. The owner approved Tailscale. The Mac verified the console fingerprint and machine ID and logged in over key-only SSH without agent forwarding. Public probes timed out. The owner reported that sudo rejected the password entered through the web console. The cause of the mismatch was unconfirmed. This deployment stopped before Goose setup. Deletion removed the server, both primary IPs and firewall. All 14 categories were empty. The owner removed the old Tailscale device and the Mac confirmed its disappearance.
+
+### Trial 7
+
+The Mac handoff code in 252f72b produced a 15,484-byte keyed profile with SHA-256 `014e82a64fe6a40005b5322bf4ab8252fd78149dce917fecfeb5846a79dc3cf3`. The exported installer SHA-256 was `b18a9ac9c8c8fe0ed8acdde833fa9cb83df4ce64bdae6a2cfb1a279ac1c2c10c`. All three export checksums passed. The embedded archive matched trial 5.
+
+The owner entered the Ubuntu password twice in a separate Mac Terminal. Ubuntu finished installation and the helper confirmed the ISO was detached. After unlock, enroll opened the private Tailscale approval page directly on the Mac. The resulting machine ID matched on both ends. The console and Mac SSH fingerprints agreed. Login as brainadmin succeeded without forwarding. The root filesystem was ext4 on LVM inside LUKS and /swap.img was active. Both default SSH units were masked.
+
+The operator left the web console's hidden provider field empty and verified the first setup process had exited before opening the pinned Mac Terminal. The new password worked with sudo. The installed first-boot script completed on the same disk, including the authenticated and invalid-key ACP checks. The completion marker was present. This run required no server-side repair. Goose 1.51.0 and private SSH were active and enabled. Only the Tailscale address listened on ports 22 and 3284. Public IPv4 and IPv6 attempts to both ports timed out during installation and again with Goose running. The Mac accepted the TLS certificate obtained over pinned SSH and rejected a changed fingerprint. There was no coding service.
+
 ## Verification scope
 
 On Ubuntu 24.04 arm64, 60 offline tests passed, including staging on a synthetic x86 target with real systemd tooling. The Mac passed 59 and skipped the Linux staging test. OpenSSH configuration inspection on Ubuntu confirmed public-key authentication, a single tailnet listener and disabled forwarding. The ARM64 build of Goose 1.51.0 passed the authenticated and invalid-key ACP checks in an isolated network namespace using a simulated Tailscale address, with the same certificate across process restarts. Running the amd64 binary under user-mode emulation failed with an internal QEMU error. The Mac's system Bash originally continued after two failed checks in the manual fallback. Explicit exits now reject a bad SSH target and the wrong certificate. Offline tests alone do not satisfy [A1–A5](acceptance.md).

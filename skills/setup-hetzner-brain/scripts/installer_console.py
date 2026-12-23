@@ -148,7 +148,8 @@ def identity(console):
         console.press(65289)  # Tab
         time.sleep(.3)
     console.press(65293)
-    print("Credentials submitted. Verify installation progress before continuing.")
+    print("Ubuntu password submitted. Keep it for sudo. You can close this window.")
+    print("After installation and Tailscale approval, use the separate Together prompt.")
 
 
 def open_login(urls):
