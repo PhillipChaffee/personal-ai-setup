@@ -406,6 +406,16 @@ class Discovery(SkillTest):
         code, out = self.run_cli(sys.executable, copy / "scripts/hetzner.py", "--help")
         self.assertEqual(code, 0, out)
 
+    def test_mac_pairing_uses_a_directory_on_the_remote_server(self):
+        service = (ROOT / "scripts/vps/systemd/goose-serve.service").read_text()
+        folder, = re.findall(r"^WorkingDirectory=(.+)$", service, re.M)
+        entry = (SKILL / "SKILL.md").read_text()
+        guide = (SKILL / "references/console.md").read_text()
+        self.assertIn("Remote Working Directory", entry)
+        self.assertIn(f"| Remote Working Directory (optional) | `{folder}`", guide)
+        self.assertIn("Invalid directory path", guide)
+        self.assertIn("Disable External Backend & Retry", guide)
+
     def test_runner_installs_only_an_archive_matching_checksums(self):
         cli = SKILL / "references/cli.md"
         snippet = re.findall(r'```bash\n(.*?)```', cli.read_text(), re.S)[0]

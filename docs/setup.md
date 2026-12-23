@@ -78,7 +78,7 @@ sudo cut -d= -f2- /etc/personal-ai/pairing.env
 
 ## 5. Pair Goose Desktop
 
-On your Mac, open [Settings → Agent → External Backend (ACP)](https://goose-docs.ai/docs/guides/remote-goose-server/). Enable **Use external backend** on 1.50.1. Enter the printed HTTPS URL, pairing key and certificate fingerprint. If prompted for a remote working directory, enter `/data/goose`. Use the same Desktop release as the brain for the first test.
+On your Mac, open [Settings → Agent → External Backend (ACP)](https://goose-docs.ai/docs/guides/remote-goose-server/). Enable **Use external backend** on 1.50.1. Enter the printed HTTPS URL, pairing key and certificate fingerprint. Set **Remote Working Directory (optional)** to `/data/goose`. A blank field can send a Mac directory that does not exist on the server. For **Invalid directory path**, check this field and restart Desktop.
 
 Use the Tailscale base URL `https://<Tailscale IPv4>:3284` without `/acp`. Enter the Goose pairing key and the verified TLS certificate fingerprint. Restart Desktop after saving. Quit Desktop before rebooting the server. Reopen it after unlock and a matching Mac TLS check.
 

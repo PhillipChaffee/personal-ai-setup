@@ -117,9 +117,9 @@ def main(argv=None):
             sys.exit("Expected the console SSH fingerprint.")
         command = "sudo bash /opt/brain-setup/scripts/first-boot.sh"
         if args.mode == "pair":
-            command = ("read -rp 'Owner only. Press Return to show the pairing key privately. ' && "
+            command = ("read -rp 'Owner only. Press Return, then enter your Ubuntu password at sudo. ' && "
                        "sudo cut -d= -f2- /etc/personal-ai/pairing.env && "
-                       "read -rp 'Copy it only into Goose Desktop. Press Return to close. '")
+                       "read -rp 'Paste the 64 characters above into Goose Desktop > Secret Key. Press Return to close. '")
         launch([sys.executable, "-B", str(scripts / "mac_ssh.py"), "--tty",
                 str(args.ip), args.pin, command])
 

@@ -63,6 +63,9 @@ class PrivateTerminal(unittest.TestCase):
             first, last = command.split("sudo cut -d= -f2- /etc/personal-ai/pairing.env")
             self.assertIn("read -r", first)
             self.assertIn("read -r", last)
+            self.assertIn("Ubuntu password", first)
+            self.assertIn("Secret Key", last)
+            self.assertIn("64", last)
 
     def test_busy_or_reused_window_is_not_selected_by_position(self):
         self.assertIn("priorIDs", self.mac.OPEN)

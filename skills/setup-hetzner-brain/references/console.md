@@ -27,13 +27,28 @@ If Terminal automation is unavailable, the owner can run this directly in a priv
 python3 scripts/mac_ssh.py --tty "$BRAIN_IP" "$SSH_PIN" 'sudo bash /opt/brain-setup/scripts/first-boot.sh'
 ```
 
-For a separate pairing window, only the owner runs `python3 scripts/mac_prompt.py pair "$BRAIN_IP" "$SSH_PIN"`. Press Return to reveal the key privately, copy it into Desktop, then press Return again to close. As a manual fallback, only the owner runs `python3 scripts/mac_ssh.py --tty "$BRAIN_IP" "$SSH_PIN" 'sudo cut -d= -f2- /etc/personal-ai/pairing.env'` in private. Close the window after copying the key into Desktop. Keep credentials out of command arguments, chat, recordings and logs.
+For a separate pairing window, only the owner runs `python3 scripts/mac_prompt.py pair "$BRAIN_IP" "$SSH_PIN"`. Give the owner one step at a time.
+
+1. In Terminal, press Return at **Owner only**. At sudo, use your Ubuntu password.
+2. Copy the 64 letters and digits that appear. In Goose Desktop, paste them into **Secret Key**. The server generated this key during setup. The Together API key stays on the server.
+3. Return to Terminal and press Return to close the private window.
+
+As a manual fallback, only the owner runs `python3 scripts/mac_ssh.py --tty "$BRAIN_IP" "$SSH_PIN" 'sudo cut -d= -f2- /etc/personal-ai/pairing.env'` in private. Close the window after copying the key into Desktop. Keep credentials out of command arguments, chat, recordings and logs.
 
 ### Desktop reconnect
 
-Use the Tailscale base URL `https://<Tailscale IPv4>:3284` without `/acp`. Enter the Goose pairing key and the verified TLS certificate fingerprint. Restart Desktop after saving. Quit Desktop before rebooting the server. Reopen it after unlock and a matching Mac TLS check.
+In **Settings → Agent → External Backend (ACP)** enable **Use external backend**.
 
-On Desktop 1.50.1, choose **Quit** if the external backend is unreachable. **Disable External Backend & Retry** switches to a local backend. If already clicked, re-enable **Use external backend**, verify all three fields and restart Desktop. A new trial has a new address, certificate and pairing key. Check for a connection to the correct private address before sending. Confirm the conversation actually appears on the server.
+| Desktop field | Value |
+| --- | --- |
+| Backend Base URL | `https://<Tailscale IPv4>:3284` without `/acp` |
+| Remote Working Directory (optional) | `/data/goose` on the brain |
+| Secret Key | The 64 characters from the owner-only pairing window |
+| Certificate Fingerprint | The verified Goose TLS SHA-256 value with colons |
+
+Click outside each field to save. Restart Desktop after saving. A blank remote directory sends a Mac path to Linux and can cause **Invalid directory path**. Set the directory above before opening a new chat. Quit Desktop before rebooting the server. Reopen it after unlock and a matching Mac TLS check.
+
+On Desktop 1.50.1, choose **Quit** if the external backend is unreachable. **Disable External Backend & Retry** switches to a local backend. If already clicked, re-enable **Use external backend**, verify all four fields and restart Desktop. A new trial has a new address, certificate and pairing key. Check for a connection to the correct private address before sending. Confirm the conversation actually appears on the server.
 
 ### Mac agent unavailable
 
