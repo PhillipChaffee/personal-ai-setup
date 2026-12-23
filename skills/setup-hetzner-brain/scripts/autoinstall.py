@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
-ARCHIVE_SHA = "7da788a5cb86b39353c3f8d830c14e24e8c6e36f1242107fed290fe8a21d7eb6"
+ARCHIVE_SHA = "7445ff446a1e67571c2e48d333de5305d3bd0fa4955618992cc1d876fb693cf1"
 
 
 def digest(data):

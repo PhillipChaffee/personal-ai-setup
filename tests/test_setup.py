@@ -66,6 +66,14 @@ class Storage(Sandbox):
         self.env["MOUNTS"] = "/data/goose ext4 8:1"
         self.command(SCRIPTS / "check-storage.sh", success=False)
 
+    def test_service_namespace_cannot_introduce_a_plain_data_disk(self):
+        self.fake("findmnt", """case "$*" in
+          *--target*) echo 253:1 ;;
+          *"--task 1 "*) echo "$MOUNTS" ;;
+          *) echo "/data/goose ext4 8:1" ;;
+        esac""")
+        self.command(SCRIPTS / "check-storage.sh", success=False)
+
     def test_reject_plain_swap_partition(self):
         self.env["SWAP"] = "/dev/vda2 partition"
         self.fake("lsblk", 'if [[ $* == */dev/vda2 ]]; then echo "part swap"; else echo "$CHAIN"; fi')

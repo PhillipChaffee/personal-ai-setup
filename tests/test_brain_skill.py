@@ -53,6 +53,8 @@ def item(number):
     return dict(id=number, name=option("name"), labels={key:value})
 if op in ("server list", "firewall list"):
     result = state[args[0]]
+    if state["error"] == "context-drift" and op == "server list":
+        Path(option("config")).write_text("project changed mid-command")
 elif op == "server-type describe":
     result = dict(id=23, name="cx33", architecture=state["arch"], memory=8, cores=4,
                   disk=state.get("disk", 80), locations=[
@@ -157,6 +159,16 @@ class Cloud(SkillTest):
         approval = self.quote()
         config.write_text("different project")
         self.cloud("create", *CHOICE, approval, success=False)
+        self.assertFalse(self.project()["writes"])
+
+    def test_context_change_during_inventory_prevents_writes(self):
+        del self.env["HCLOUD_TOKEN"]
+        self.env["HCLOUD_CONTEXT"] = "synthetic"
+        config = self.dir / ".config/hcloud/cli.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text("dummy")
+        self.project(error="context-drift")
+        self.cloud("create", *CHOICE, self.quote(), success=False)
         self.assertFalse(self.project()["writes"])
 
     def test_repeated_trials_have_distinct_approval_labels(self):
@@ -338,6 +350,7 @@ class Delivery(SkillTest):
         self.assertEqual(bundle.read_bytes(), (self.dir / "rebuilt.tar.gz").read_bytes())
 
     def test_paid_probe_is_explicit_and_keeps_credentials_off_argv(self):
+        self.env["PATH"] = f"{self.dir}:{Path(sys.executable).parent}:/usr/bin:/bin:/opt/homebrew/bin"
         probe = SKILL / "scripts/check-together.sh"
         self.assertTrue(probe.is_file(), "No private Together connectivity probe")
         shutil.copytree(ROOT / "config/goose", self.dir / "config")
@@ -370,6 +383,35 @@ cat response
         (self.dir / "config/config.yaml").write_text("GOOSE_MODEL: another-model\n")
         self.assertNotEqual(self.run_cli("bash", script, "--allow-charge")[0], 0)
         self.assertEqual(len(calls.read_text().splitlines()), 2)
+        # Goose migrates flat keys when Desktop saves the provider.
+        active = """active_provider: together
+providers:
+  other:
+    model: unrelated
+  together:
+    enabled: true
+    configured: true
+    model: "zai-org/GLM-5.3-Flash"
+"""
+        for content in [active.replace("active_provider: together", "active_provider: other"),
+                        active.replace("enabled: true", "enabled: false"),
+                        active.replace('model: "zai-org/GLM-5.3-Flash"', 'model: null') +
+                        "GOOSE_MODEL: zai-org/GLM-5.3-Flash\n",
+                        active.replace("GLM-5.3-Flash", "different"),
+                        active + "active_provider: other\n", "active_provider: [broken",
+                        "GOOSE_PROVIDER: together\nGOOSE_MODEL: zai-org/GLM-5.3-Flash\n" +
+                        active.replace("GLM-5.3-Flash", "different")]:
+            (self.dir / "config/config.yaml").write_text(content)
+            self.assertNotEqual(self.run_cli("bash", script, "--allow-charge")[0], 0)
+        self.assertEqual(len(calls.read_text().splitlines()), 2)
+        (self.dir / "config/config.yaml").write_text(active)
+        code, output = self.run_cli("bash", script, "--check-config")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(len(calls.read_text().splitlines()), 2)
+        code, output = self.run_cli("bash", script, "--allow-charge")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(len(calls.read_text().splitlines()), 3)
+        self.assertEqual((self.dir / "config/config.yaml").read_text(), active)
 
     def test_console_extracts_a_verified_copy_and_refuses_tampering(self):
         guide = SKILL / "references/console.md"

@@ -10,10 +10,10 @@ Use the numeric Tailscale IPv4 address and SSH Ed25519 SHA256 fingerprint printe
 
 ```bash
 python3 scripts/mac_ssh.py "$BRAIN_IP" "$SSH_PIN"
-python3 scripts/mac_ssh.py "$BRAIN_IP" "$SSH_PIN" 'systemctl is-active brain-ssh goose-serve && ss -ltn'
+python3 scripts/mac_ssh.py "$BRAIN_IP" "$SSH_PIN" 'systemctl is-active --quiet brain-ssh && ss -ltn'
 ```
 
-Require hostname ai-brain and listeners on the verified Tailscale IPv4 only for 22 and 3284. The helper pins the host for each invocation and uses the Mac's default identity or agent without forwarding it. Never accept a mismatch. Run section 5 with the separate TLS fingerprint. Check public IPv4 and IPv6 externally for both ports. Do not change policy for a test.
+Before entering Together credentials, require hostname ai-brain and port 22 on the verified Tailscale IPv4 only. Goose starts after setup. The helper pins the host for each invocation and uses the Mac's default identity or agent without forwarding it. Never accept a mismatch. After setup follow the pairing checks below.
 
 ### Private Mac prompts
 
@@ -26,6 +26,22 @@ If Terminal automation is unavailable, the owner can run this directly in a priv
 ```bash
 python3 scripts/mac_ssh.py --tty "$BRAIN_IP" "$SSH_PIN" 'sudo bash /opt/brain-setup/scripts/first-boot.sh'
 ```
+
+### Pair automatically on Mac
+
+After Together setup require **Goose server checks passed**. Check both services separately over pinned SSH. Compare the certificate fingerprint printed by the server with section 5 on the Mac. Recover the server fingerprint privately with `sudo bash /opt/brain-setup/scripts/check-brain.sh` if needed. No model request is required.
+
+```bash
+python3 scripts/mac_ssh.py "$BRAIN_IP" "$SSH_PIN" 'systemctl is-active --quiet brain-ssh && systemctl is-active --quiet goose-serve && ss -ltn'
+```
+
+Require only the verified Tailscale IPv4 on ports 22 and 3284. Check both ports from outside via public IPv4 and IPv6. Keep the firewall and tailnet policy unchanged.
+
+For Desktop 1.50.1 in /Applications, initialize Desktop once and quit it. Explain that pairing stores the secret in the owner's local Goose settings. Use the skill's **connect** command for a blank external backend only. It opens a private Terminal, uses the Ubuntu password for sudo over pinned SSH, and checks the retrieved key on the pinned TLS connection before updating the settings. The helper preserves other preferences and opens Desktop. Check for a saved pairing before retrying an interrupted launch. The Together key stays on the server.
+
+For an existing matching pairing skip connect and run **verify**. A different pairing belongs to the owner. Explain the conflict and get their decision before replacing it. Neither command needs the owner to paste a key into chat.
+
+### Manual pairing
 
 For a separate pairing window, only the owner runs `python3 scripts/mac_prompt.py pair "$BRAIN_IP" "$SSH_PIN"`. Give the owner one step at a time.
 
@@ -49,6 +65,30 @@ In **Settings → Agent → External Backend (ACP)** enable **Use external backe
 Click outside each field to save. Restart Desktop after saving. A blank remote directory sends a Mac path to Linux and can cause **Invalid directory path**. Set the directory above before opening a new chat. Quit Desktop before rebooting the server. Reopen it after unlock and a matching Mac TLS check.
 
 On Desktop 1.50.1, choose **Quit** if the external backend is unreachable. **Disable External Backend & Retry** switches to a local backend. If already clicked, re-enable **Use external backend**, verify all four fields and restart Desktop. A new trial has a new address, certificate and pairing key. Check for a connection to the correct private address before sending. Confirm the conversation actually appears on the server.
+
+### Before sending and after reconnecting
+
+On Mac 1.50.1 run `python3 scripts/mac_desktop.py verify "$BRAIN_IP" "$FINGERPRINT"`. It checks the saved fields and current peer, pins TLS before sending the pairing key, requests ACP initialization without inference, and requires an established connection from the installed app to this exact address. Keep a new chat window open. This proves connectivity. Confirm actual routing from the session history after an approved send.
+
+For a different version verify those checks manually. Compare the peer, settings and certificate with the ledger. Require successful server authentication checks and an established Goose connection to that exact IP and port using `lsof -nP -a -iTCP@"$BRAIN_IP":3284 -sTCP:ESTABLISHED`. If any check is inconclusive, leave the chat unsent.
+
+| Symptom | Recovery in order |
+| --- | --- |
+| Mac disconnected | Quit Goose. Reconnect the owner's existing Tailscale account. Check `tailscale status` privately. Match the machine ID and IP against the ledger. |
+| Peer offline after reboot | Check Hetzner power and ISO status. Unlock the existing disk in the private console. Check `systemctl is-active tailscaled` there. Resume setup only if incomplete and stopped. |
+| Peer online but unreachable | Check grants for this Mac, the pinned hostname and both private listeners. Report a denied grant. Leave shared policy alone. |
+| SSH or TLS mismatch | Stop. Check device identity and both fingerprints through the independent console. Preserve the saved pins. |
+| ACP rejected or wrong key | Run the installed check-brain script privately. If it fails, inspect storage, service status and the original pairing file. Restore missing keys from backup. If the server passes, have the owner correct the saved pairing. |
+| Provider not set, local fallback or no Desktop socket | Choose Quit. Verify all four fields above, restart Desktop and verify again. Check for an existing saved turn before any proposed retry. |
+| Connection interrupted mid-send | Treat delivery and charges as unknown. Inspect server history privately and obtain fresh approval before any repeat. |
+
+### Together checks
+
+Run `sudo bash /opt/brain-setup/scripts/check-together.sh --check-config` on the brain. It checks the original flat default or Goose's migrated `active_provider` and `providers.together.model` plus the provider descriptor, without contacting Together. Keep python3-yaml installed. Treat mismatches as a possible intentional change. Do not rewrite the file or send a probe to diagnose it.
+
+A saved default cannot prove which model answered. In the same reopened chat verify the model selector. On the brain use the owner's private session history to match the conversation, provider and model. For Goose 1.51.0 the read-only database fields are `sessions.provider_name` and `sessions.model_config_json` under `/data/goose/data/sessions/sessions.db`. Keep session text and logs out of chat. Report missing evidence.
+
+For an independently approved, separately billed single-request probe only, run `sudo bash /opt/brain-setup/scripts/check-together.sh --allow-charge`. It bypasses Desktop and cannot prove session routing. Tool use and naming can add requests to a chat turn.
 
 ### Mac agent unavailable
 
@@ -149,7 +189,7 @@ Run this block together **on the brain**. A mismatch or an existing setup direct
 (
   set -eu
   cd "$HOME"
-  echo '7da788a5cb86b39353c3f8d830c14e24e8c6e36f1242107fed290fe8a21d7eb6  brain-v1.tar.gz' | sha256sum --check -
+  echo '7445ff446a1e67571c2e48d333de5305d3bd0fa4955618992cc1d876fb693cf1  brain-v1.tar.gz' | sha256sum --check -
   mkdir -m 700 personal-ai-setup
   tar --no-same-owner -xzf brain-v1.tar.gz -C personal-ai-setup
 )

@@ -19,7 +19,7 @@ bash scripts/check-storage.sh
 export DEBIAN_FRONTEND=noninteractive
 apt=(apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=3)
 "${apt[@]}" update --error-on=any
-"${apt[@]}" install -y ca-certificates curl jq openssl ufw
+"${apt[@]}" install -y ca-certificates curl jq openssl ufw python3-yaml
 
 # Tailnet grants control identity. Leave public ingress closed.
 ufw default deny incoming

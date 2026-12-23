@@ -1,22 +1,50 @@
 #!/usr/bin/env bash
-# On the brain, verify the installed default provider independently of Goose.
+# Validate the on-disk default independently of any session overrides.
 set +x
 set -euo pipefail
-if [[ $# != 1 || $1 != --allow-charge ]]; then
-  echo "Requires explicit approval for one billed Together request (--allow-charge)." >&2
+if [[ $# != 1 || ($1 != --allow-charge && $1 != --check-config) ]]; then
+  echo "Use --check-config offline or --allow-charge for one approved billed request." >&2
   exit 2
 fi
 
 config=/data/goose/config
-model=$(awk '$1 == "GOOSE_MODEL:" {print $2}' "$config/config.yaml")
+model=zai-org/GLM-5.3-Flash
 url=https://api.together.xyz/v1/chat/completions
-if ! grep -qx 'GOOSE_PROVIDER: together' "$config/config.yaml" ||
-  [[ $model != zai-org/GLM-5.3-Flash ]] ||
-  ! jq -e --arg url "$url" --arg model "$model" \
-    '.base_url == $url and .models[0].name == $model' \
-    "$config/custom_providers/together.json" >/dev/null; then
+# Parse as data. A malformed or ambiguous config must never authorize spending.
+if ! python3 -I - "$config/config.yaml" "$model" 2>/dev/null <<'PY'
+import sys
+import yaml
+
+class Unique(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        result = super().construct_mapping(node, deep)
+        if len(result) != len(node.value):
+            raise ValueError("duplicate key")
+        return result
+
+with open(sys.argv[1]) as source:
+    data = yaml.load(source, Loader=Unique)
+provider = data.get("active_provider", data.get("GOOSE_PROVIDER"))
+entry = data.get("providers", {}).get(provider, {})
+model = entry.get("model", data.get("GOOSE_MODEL"))
+if (provider != "together" or model != sys.argv[2] or
+        entry.get("enabled", True) is not True or entry.get("configured", True) is not True):
+    sys.exit(1)
+PY
+then
+  echo "Cannot confirm Together defaults. Check config.yaml and python3-yaml. No request sent." >&2
+  exit 1
+fi
+if ! jq -e --arg url "$url" --arg model "$model" \
+    '.name == "together" and .api_key_env == "TOGETHER_API_KEY" and
+     .base_url == $url and .models[0].name == $model' \
+    "$config/custom_providers/together.json" >/dev/null 2>&1; then
   echo "Provider differs from this release. Skip the default probe." >&2
   exit 1
+fi
+if [[ $1 == --check-config ]]; then
+  echo "Configured default matches Together $model. No request sent."
+  exit 0
 fi
 
 IFS= read -r row < /etc/personal-ai/provider.env

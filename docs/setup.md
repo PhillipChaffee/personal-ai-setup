@@ -53,14 +53,14 @@ sudo sshd -t && sudo systemctl reload ssh
 From this checkout on your Mac, copy only the setup code and public templates. This works with local revisions and leaves your Git history and local settings on the Mac.
 
 ```bash
-ssh brainadmin@ai-brain 'mkdir -p ~/personal-ai-setup'
+ssh -o ForwardAgent=no -o StrictHostKeyChecking=yes brainadmin@ai-brain 'mkdir -p ~/personal-ai-setup'
 COPYFILE_DISABLE=1 tar -czf - \
   scripts/common.sh scripts/check-{brain,storage}.sh scripts/setup-{brain,coding}.sh \
   scripts/vps/systemd/{goose-serve,herdr}.service \
   config/goose/config.yaml config/goose/custom_providers/together.json \
   config/coding/{models,opencode,settings}.json config/herdr/config.toml |
-  ssh brainadmin@ai-brain 'tar -xzf - -C ~/personal-ai-setup'
-ssh brainadmin@ai-brain
+  ssh -o ForwardAgent=no -o StrictHostKeyChecking=yes brainadmin@ai-brain 'tar -xzf - -C ~/personal-ai-setup'
+ssh -o ForwardAgent=no -o StrictHostKeyChecking=yes brainadmin@ai-brain
 ```
 
 On the brain, run the base script. It checks encryption before creating accounts or writing keys. Paste the Together key at the hidden prompt. The script downloads a checksum-verified Goose build, starts it and verifies an authenticated connection without making a paid model call.

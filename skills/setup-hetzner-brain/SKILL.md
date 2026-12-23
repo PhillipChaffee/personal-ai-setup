@@ -1,6 +1,6 @@
 ---
 name: setup-hetzner-brain
-description: Use when someone wants a private Goose brain on Hetzner Cloud from a Mac or Linux host, needs to resume an encrypted Ubuntu install, or sees the language menu despite Hetzner user data.
+description: Use when someone wants a private Goose brain on Hetzner Cloud from a Mac or Linux host, needs to resume an encrypted Ubuntu install, sees the language menu despite Hetzner user data, or cannot reconnect Goose Desktop over Tailscale.
 ---
 
 # Set up a Hetzner brain
@@ -20,6 +20,7 @@ Save a private local ledger outside Git with project, run ID, inventory, quote, 
 | New project, no prior attempt | Quote below. |
 | Timeout or interrupted purchase | Reconcile server, firewall and primary IP IDs and `brain-install` labels. Run `python3 scripts/hetzner.py status "$SERVER_ID"`. Never blindly retry. |
 | Matching unused firewall only | Confirm the failed request settled, reconfirm purchase and supply its verified numeric `--firewall-id` to create. |
+| Approved server still off before first boot | Follow [interrupted provisioning](references/autoinstall.md). |
 | Fresh live ISO at language menu | Use load below. |
 | Disk writes started or Ubuntu installed | [Resume](references/autoinstall.md). Never restart installation. |
 | Uncertain identity, extra storage, unexpected rules or data | Stop and investigate. |
@@ -40,7 +41,7 @@ Present the project, hardware, disk, location, ISO, gross pricing including IPv4
 python3 scripts/hetzner.py create "$TYPE" "$LOCATION" "$ISO_ID" "$APPROVAL"
 ```
 
-Save IDs immediately. Verify one applied empty firewall, both primary IPs and the approved ISO. The helper boots only after checking the powered-off target.
+Save IDs immediately. Compare live inventory with the ledger, including both primary IPs, backups and volumes. Status alone cannot prove first boot. Verify one applied empty firewall and the approved ISO. The helper boots only after checking the powered-off target.
 
 ## Load and install
 
@@ -57,21 +58,30 @@ python3 scripts/hetzner.py eject "$SERVER_ID" "$ISO_ID" "$APPROVAL" --installed
 python3 scripts/hetzner.py status "$SERVER_ID"
 ```
 
-Have the owner unlock. On a Mac, use [enroll](references/autoinstall.md) to open Tailscale approval directly in their browser. Never send the link through chat. Verify [Mac SSH and TLS](references/console.md) against console fingerprints. Use [private Mac prompts](references/console.md) for Together and owner-only pairing. The Mac launcher closes its own window on success.
+Have the owner unlock the disk. On a Mac use [enroll](references/autoinstall.md) to open Tailscale approval in the owner's browser. Keep the link private. Follow [Mac verification](references/console.md) in order. Pin SSH first, finish Together setup in the private window, then check both listeners and the separate TLS fingerprint.
 
-## Verify and hand off
+## Pair and verify
 
-Require running, ISO None, encrypted storage and swap, private listeners, valid and invalid Goose authentication, and Mac certificate verification. Give the owner the server ID, private HTTPS URL, fingerprint, checks and outstanding tests. Only the owner reveals the 64-character Goose **Secret Key** in the private pairing window. Keep the Together key on the server.
+For a blank profile on Mac Desktop 1.50.1, quit Goose and run the first command below. The owner enters the Ubuntu password once in private. The helper saves the pairing key without displaying it and opens Desktop. Preserve any prior pairing. See [manual pairing and recovery](references/console.md) for other cases. The **Remote Working Directory** is `/data/goose`.
 
-Pair Goose Desktop under [Settings → Agent → External Backend (ACP) → Use external backend](https://goose-docs.ai/docs/guides/remote-goose-server/) on Mac 1.50.1. Set **Remote Working Directory** to `/data/goose` even if labeled optional. Follow [Desktop reconnect](references/console.md) after saving or rebooting. At an external backend error choose **Quit**. The default retry disables the remote connection.
+```bash
+python3 scripts/mac_prompt.py connect "$BRAIN_IP" "$SSH_PIN" "$FINGERPRINT"
+python3 scripts/mac_desktop.py verify "$BRAIN_IP" "$FINGERPRINT"
+```
 
-Obtain separate approval before billed requests. Explain that one Desktop message can trigger multiple provider requests through tools or automatic naming. If the owner sets a strict request limit, proceed only when that limit can be enforced. With approval, test a synthetic chat, reconnect, reboot and unlock, then reopen the same conversation. Verify the server history. The optional `sudo bash /opt/brain-setup/scripts/check-together.sh --allow-charge` is a separate billed request. If the probe reports changed defaults, check the active session model instead of overwriting configuration. Never retry automatically. Distinguish observed, owner-reported and skipped checks. Remind the owner to test an encrypted backup.
+**Stop before sending** if verification fails. Run verify after pairing, reconnects and reboot. Require the expected Tailscale peer, saved fields, pinned TLS, authenticated ACP and a live Desktop socket. On a warning choose **Quit**. The default retry switches to local mode. After a reboot unlock the disk before reconnecting.
+
+On the brain run `sudo bash /opt/brain-setup/scripts/check-together.sh --check-config` without billing. Preserve migrated provider settings. See [connection and provider recovery](references/console.md).
+
+Obtain separate approval before paid tests. One Desktop message may trigger multiple provider requests. A strict request limit must be enforceable. Otherwise skip chat. Never retry automatically. With approval, test a synthetic chat, reopen the same session, reboot, unlock, verify again and test recall. Check server history and the session model.
+
+Report server ID, private URL, verified fingerprints, encryption and swap, ISO removal, public port checks, valid and invalid authentication, owner confirmations and skipped tests. Remind the owner to test an encrypted backup.
 
 ## Common mistakes
 
-| Shortcut | Risk |
+| Stop when | Action |
 | --- | --- |
-| Boot the stock cloud image to fix NoCloud | Skips encrypted installation. |
-| Publish a seed or open SSH for delivery | The verified loader needs neither. |
-| Treat a timeout as an empty project | A billable server may already exist. |
-| Trust a key scan alone | Compare the independent console fingerprint before login. |
+| A purchase times out | Reconcile the ledger and project before another write. |
+| The installer ignores metadata | Use the guarded loader. Keep public SSH closed. |
+| A key scan or health check succeeds | Match independent fingerprints and verify Desktop. |
+| Someone proposes a tunnel or a quick test send | Use the private listener directly. Verify without inference first. |

@@ -1,6 +1,7 @@
 """CLI-only provisioning for a new brain. No delete, rebuild or reboot operations."""
 import argparse
 from decimal import Decimal, InvalidOperation
+from functools import cache
 import hmac
 import json
 import os
@@ -34,7 +35,13 @@ def project_key():
     return f"{context}:{stat.st_dev}:{stat.st_ino}:{stat.st_ctime_ns}:{stat.st_size}".encode()
 
 
+@cache
+def initial_project():
+    return project_key()
+
+
 def hcloud(*args, action=False, data=None):
+    check(project_key() == initial_project(), "Project changed during this command. Stop and reconcile inventory.")
     # Keep CLI config, debug settings and credentials from other projects out.
     # Both output streams of 'server create' may contain the root password.
     with tempfile.TemporaryDirectory() as home:
@@ -101,7 +108,7 @@ def quote(args, profile):
     if trial:
         check(re.fullmatch("[a-z0-9-]{1,48}", trial), "Invalid run ID.")
         summary += f"\nRun {trial}"
-    code = hmac.digest(project_key(), summary.encode(), "sha256").hex()[:16]
+    code = hmac.digest(initial_project(), summary.encode(), "sha256").hex()[:16]
     print(f"{summary}\napproval {code}", flush=True)
     return code
 
@@ -209,7 +216,7 @@ def main():
             cmd.add_argument("--firewall-id", type=int)
     args = parser.parse_args()
     check(sys.platform in ("darwin", "linux"), "Use macOS or Linux.")
-    project_key()
+    initial_project()
     if args.mode == "status":
         inspect(args.id)
         return

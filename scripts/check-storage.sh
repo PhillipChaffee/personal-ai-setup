@@ -35,6 +35,20 @@ while read -r path fs device; do
   esac
 done <<<"$mounts"
 
+# A service can see extra mounts. Its writable self-bind must still be on root.
+local_mounts=$(findmnt -rn -o TARGET,FSTYPE,MAJ:MIN)
+while read -r path fs device; do
+  case "$path" in
+    /data|/data/*|/etc/personal-ai|/etc/personal-ai/*)
+      [[ $device == "$root" ]] && continue
+      # InaccessiblePaths can mask the other account's directory with mode 000.
+      if [[ $path == /data/goose || $path == /data/herdr ]]; then
+        [[ $fs == tmpfs && $(stat -c %a "$path") == 0 ]] && continue
+      fi
+      fail "unexpected service filesystem at $path" ;;
+  esac
+done <<<"$local_mounts"
+
 swaps=$(swapon --show=NAME,TYPE --noheadings --raw)
 while read -r name kind; do
   case "$kind" in

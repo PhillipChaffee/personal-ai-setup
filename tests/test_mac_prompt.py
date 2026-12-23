@@ -1,4 +1,6 @@
 """Only a successful, dedicated Mac setup window may close."""
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+import io
 import sys
 import unittest
 from unittest.mock import patch
@@ -8,10 +10,27 @@ from test_brain_skill import SKILL
 
 class PrivateTerminal(unittest.TestCase):
     def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(redirect_stdout(io.StringIO()))
         sys.path.insert(0, str(SKILL / "scripts"))
         self.addCleanup(sys.path.pop, 0)
         import mac_prompt
         self.mac = mac_prompt
+
+    def test_terminal_can_find_standard_mac_install_locations(self):
+        import subprocess
+
+        def terminal(script, *args):
+            if script == self.mac.OPEN:
+                result = subprocess.run(["/bin/bash", *args], capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 0)
+                self.assertIn("/usr/local/bin", result.stdout.strip().split(":"))
+                return "42 /dev/ttys001"
+            return "closed"
+
+        with patch.object(self.mac, "terminal", new=terminal):
+            self.mac.launch(["/usr/bin/printenv", "PATH"])
 
     def test_an_error_or_timeout_keeps_the_window(self):
         for outcome in ("error", ""):
@@ -34,7 +53,7 @@ class PrivateTerminal(unittest.TestCase):
 
     def test_only_fixed_prompt_commands_are_supported(self):
         with patch.object(self.mac, "launch") as start:
-            with self.assertRaises(SystemExit):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 self.mac.main(["together", "100.64.1.2", "a-secret", "untrusted"])
             start.assert_not_called()
             self.mac.main(["together", "100.64.1.2", "SHA256:" + "A"*43])
@@ -84,3 +103,11 @@ class PrivateTerminal(unittest.TestCase):
                 patch.object(self.mac, "wait_result", return_value="error"):
             with self.assertRaises(SystemExit):
                 self.mac.launch(["false"])
+
+    def test_auto_pair_launches_only_public_arguments_in_private_window(self):
+        host, ssh, tls = "100.65.2.3", "SHA256:" + "A"*43, ":".join(["AA"]*32)
+        with patch.object(self.mac, "launch") as start:
+            self.mac.main(["connect", host, ssh, tls])
+            command = start.call_args.args[0]
+            self.assertTrue(command[2].endswith("mac_desktop.py"))
+            self.assertEqual(command[3:], ["pair", host, tls, ssh])

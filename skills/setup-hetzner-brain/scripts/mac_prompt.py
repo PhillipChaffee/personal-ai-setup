@@ -74,7 +74,7 @@ def launch(command):
         script = Path(folder) / "prompt"
         status = Path(folder) / "result"
         script.write_text(
-            "set +x\nexport PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin\n"
+            "set +x\nexport PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\n"
             f"if {shlex.join(command)}; then\n"
             f"  echo ok > {shlex.quote(str(status))}\n"
             "else\n"
@@ -98,10 +98,12 @@ def main(argv=None):
     identity.add_argument("server", type=int)
     identity.add_argument("iso", type=int)
     identity.add_argument("label")
-    for mode in ("together", "pair"):
+    for mode in ("together", "pair", "connect"):
         remote = modes.add_parser(mode)
         remote.add_argument("ip", type=ipaddress.IPv4Address)
         remote.add_argument("pin")
+        if mode == "connect":
+            remote.add_argument("tls")
     args = parser.parse_args(argv)
     scripts = Path(__file__).resolve().parent
     if args.mode == "identity":
@@ -115,6 +117,12 @@ def main(argv=None):
     else:
         if not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", args.pin):
             sys.exit("Expected the console SSH fingerprint.")
+        if args.mode == "connect":
+            if not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){31}[0-9a-fA-F]{2}", args.tls):
+                sys.exit("Expected the Goose TLS fingerprint.")
+            launch([sys.executable, "-B", str(scripts / "mac_desktop.py"), "pair",
+                    str(args.ip), args.tls, args.pin])
+            return
         command = "sudo bash /opt/brain-setup/scripts/first-boot.sh"
         if args.mode == "pair":
             command = ("read -rp 'Owner only. Press Return, then enter your Ubuntu password at sudo. ' && "

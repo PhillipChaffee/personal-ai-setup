@@ -76,3 +76,26 @@ The first five trials accounted for about 15 started hours. Trial 6 used one mor
 ## Earlier verification scope
 
 On Ubuntu 24.04 arm64, 60 offline tests passed, including staging on a synthetic x86 target with real systemd tooling. The Mac passed 59 and skipped the Linux staging test. OpenSSH configuration inspection on Ubuntu confirmed public-key authentication, a single tailnet listener and disabled forwarding. The ARM64 build of Goose 1.51.0 passed the authenticated and invalid-key ACP checks in an isolated network namespace using a simulated Tailscale address, with the same certificate across process restarts. Running the amd64 binary under user-mode emulation failed with an internal QEMU error. The Mac's system Bash originally continued after two failed checks in the manual fallback. Explicit exits now reject a bad SSH target and the wrong certificate. Offline tests alone do not satisfy [A1–A5](acceptance.md).
+
+## Post-trial skill review
+
+Reviewed the 18 changes from fdbdc8b through 00da1b3. The new release below was tested locally. Trial 7 remains evidence for the preceding release.
+
+Five independent agents without the guide worked through a short-deadline pairing, disconnected Tailscale, changed model settings and a one-request cap. Three proposed SSH tunnels. None provided a working automatic pairing and authenticated Desktop check. With the previous skill, an agent protected the disk and purchase but could only offer manual pairing. All five fresh agents with the revised skill selected automatic pairing for a blank profile, preserved earlier pairings, required verification, recognized migrated settings and withheld the resend. Separate interruption tests covered uncertain purchases, the installer shell, mismatched fingerprints, interrupted sends and recovery after unlock.
+
+The review reproduced a project configuration change during inventory and a service-only unencrypted mount. New checks compare project identity before each CLI call and inspect both host and service mounts. Tests also caught a missing Mac CLI directory in the Terminal launcher, an ambiguous null model, and ACP replies that did not match the initialization request.
+
+On macOS and Ubuntu 24.04 arm64, each suite passed 88 of 89 tests. Target staging ran on Ubuntu and QR decoding ran on Mac. All 89 passed on at least one platform. A local TLS fixture verified rejection of wrong pins before key transmission, invalid keys and unrelated ACP responses. Synthetic configuration tests exercised the [Goose 1.51.0 provider format](https://github.com/aaif-goose/goose/blob/v1.51.0/documentation/docs/guides/config-files.md) and the original flat format without contacting Together.
+
+Two loopback runs connected the installed Desktop 1.50.1 to its bundled server with temporary settings. The last repeat passed server authentication but timed out waiting for Desktop. The temporary-home launches triggered a macOS Keychain prompt. The test processes exited and the temporary VM was deleted. Do not repeat temporary-home GUI launches as part of offline tests. The new SSH-to-Desktop handoff and disconnected-tailnet UI behavior still need full remote verification. No new cloud purchase or inference request was made.
+
+Both platforms reproduced the generic release. SHA-256 values follow.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Embedded archive | `7445ff446a1e67571c2e48d333de5305d3bd0fa4955618992cc1d876fb693cf1` |
+| Generic user data | `1598dd88a8c153d1e8b4d84cb09b6b7b801cc5d1cf538fda61d0e87212817979` |
+| Generic brain-v2.sh | `91066afbc8660aa3ad49b800384be437de0a54999431e7debdda086927c8a397` |
+| Mac keyed user data, 16,320 bytes | `722287b52e5791a1e13d52015485c838322017623a849ed1fd8a5818cfcd8a33` |
+
+Use the fresh quote for the actual public key on every deployment.
