@@ -4,6 +4,6 @@
   "description": "Pinned tools for Markdown linting and duplicate code detection.",
   "devDependencies": {
     "jscpd": "5.3.0",
-    "markdownlint-cli2": "0.23.2"
+    "markdownlint-cli2": "0.24.2"
   }
 }
