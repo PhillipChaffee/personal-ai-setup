@@ -1,5 +1,6 @@
 """Pair a fresh Goose Desktop 1.50.1 profile or check its private connection."""
 import argparse
+from collections.abc import Callable
 import getpass
 import hashlib
 import http.client
@@ -13,25 +14,34 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import Any, TypedDict
 import warnings
 
 APP = "/Applications/Goose.app"
 PROFILE = Path.home() / "Library/Application Support/Goose/settings.json"
 
 
-def require(ok, message):
+class Pairing(TypedDict):
+    enabled: bool
+    url: str
+    certFingerprint: str
+    workingDir: str
+    secret: str
+
+
+def require(ok: object, message: str) -> None:
     if not ok:
         sys.exit(message)
 
 
-def require_peer(data, ip):
+def require_peer(data: dict[str, Any], ip: str) -> None:
     require(data.get("BackendState") == "Running", "Reconnect Tailscale on the Mac.")
     peers = [p for p in data["Peer"].values() if ip in p.get("TailscaleIPs", [])]
     require(len(peers) == 1 and peers[0].get("HostName") == "ai-brain" and peers[0].get("Online") is True,
             "Expected ai-brain offline or missing. Verify the device and unlock the disk.")
 
 
-def authenticate(ip, pin, secret, port=3284):
+def authenticate(ip: str, pin: str, secret: str, port: int = 3284) -> None:
     # Goose uses a self-signed leaf. Authenticate this very socket before sending a header.
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     tls.check_hostname = False
@@ -40,7 +50,10 @@ def authenticate(ip, pin, secret, port=3284):
     try:
         client.connect()
         client.auto_open = False
-        digest = hashlib.sha256(client.sock.getpeercert(binary_form=True)).digest().hex(":").upper()
+        cert = client.sock.getpeercert(binary_form=True) if client.sock else None
+        if not cert:
+            sys.exit("Missing Goose TLS certificate. Stop and check the server console.")
+        digest = hashlib.sha256(cert).digest().hex(":").upper()
         require(digest == pin, "Goose TLS fingerprint mismatch. Stop and check the server console.")
         payload = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
                    "params": {"protocolVersion": 1, "clientCapabilities": {}}}
@@ -61,11 +74,11 @@ def authenticate(ip, pin, secret, port=3284):
         client.close()
 
 
-def capture(*args):
+def capture(*args: str) -> str:
     return subprocess.run(args, check=True, capture_output=True, timeout=10, text=True).stdout.strip()
 
 
-def connected(records, ip, executable):
+def connected(records: str, ip: str, executable: Callable[[str], str]) -> bool:
     pid = None
     for row in records.splitlines():
         if row.startswith("p") and row[1:].isdigit():
@@ -76,14 +89,14 @@ def connected(records, ip, executable):
     return False
 
 
-def desktop_socket(ip):
+def desktop_socket(ip: str) -> bool:
     result = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-iTCP@" + ip + ":3284",
                              "-sTCP:ESTABLISHED", "-Fpn"], capture_output=True, text=True, timeout=8)
     return result.returncode == 0 and connected(
         result.stdout, ip, lambda pid: capture("/bin/ps", "-p", pid, "-o", "comm="))
 
 
-def profile(data):
+def profile(data: bytes) -> dict[str, Any]:
     try:
         obj = json.loads(data)
         if isinstance(obj, dict) and isinstance(obj.get("externalGoosed", {}), dict):
@@ -93,12 +106,13 @@ def profile(data):
     sys.exit("Invalid Desktop settings. Preserve the file and check Desktop privately.")
 
 
-def pairing(ip, pin, key):
-    require(isinstance(key, str) and re.fullmatch("[0-9a-f]{64}", key), "Missing or invalid pairing key.")
-    return dict(enabled=True, url=f"https://{ip}:3284", certFingerprint=pin, workingDir="/data/goose", secret=key)
+def pairing(ip: str, pin: str, key: object) -> Pairing:
+    if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key):
+        sys.exit("Missing or invalid pairing key.")
+    return Pairing(enabled=True, url=f"https://{ip}:3284", certFingerprint=pin, workingDir="/data/goose", secret=key)
 
 
-def verify(path, ip, pin):
+def verify(path: Path, ip: str, pin: str) -> None:
     backend = profile(path.read_bytes()).get("externalGoosed", {})
     expected = pairing(ip, pin, backend.get("secret"))
     require(all(backend.get(k) == v for k, v in expected.items()),
@@ -108,14 +122,14 @@ def verify(path, ip, pin):
     print("Verified Desktop settings, signed-in peer, TLS, authenticated ACP and a live Desktop connection.")
 
 
-def blank(data):
+def blank(data: bytes) -> dict[str, Any]:
     obj = profile(data)
     old = obj.get("externalGoosed", {})
     require(not any(old.values()), "Existing pairing or preferences. Preserve them and use manual pairing.")
     return obj
 
 
-def save(path, before, settings):
+def save(path: Path, before: bytes, settings: Pairing) -> None:
     obj = blank(before)
     obj["externalGoosed"] = settings
     with tempfile.TemporaryDirectory(dir=path.parent) as work:
@@ -129,7 +143,7 @@ def save(path, before, settings):
         os.replace(tmp, path)
 
 
-def private_key(ip, ssh_pin):
+def private_key(ip: str, ssh_pin: str) -> str:
     require(sys.stdin.isatty() and sys.stdout.isatty(), "Use a private Mac Terminal.")
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
@@ -142,16 +156,17 @@ def private_key(ip, ssh_pin):
                             input=(pw + "\n").encode(), capture_output=True, timeout=30)
     require(b"SSH host key mismatch" not in result.stderr, "SSH host key mismatch. Stop and check the console.")
     record = re.fullmatch(rb"GOOSE_SERVER__SECRET_KEY=([a-f0-9]{64})\n?", result.stdout)
-    require(result.returncode == 0 and record, "Private SSH or sudo failed. Check the host pin and Ubuntu password.")
+    if result.returncode or not record:
+        sys.exit("Private SSH or sudo failed. Check the host pin and Ubuntu password.")
     return record[1].decode()
 
 
-def require_quit():
+def require_quit() -> None:
     require(subprocess.run(["/usr/bin/pgrep", "-x", "Goose"], capture_output=True, timeout=5).returncode == 1,
             "Quit Goose Desktop before pairing. No update made.")
 
 
-def install(ip, pin, ssh_pin):
+def install(ip: str, pin: str, ssh_pin: str) -> None:
     require_quit()
     before = PROFILE.read_bytes()
     blank(before)
@@ -168,7 +183,7 @@ def install(ip, pin, ssh_pin):
     sys.exit("Pairing saved. Check Desktop and run verify before sending.")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("pair", "verify"))
     parser.add_argument("ip", type=ipaddress.IPv4Address)

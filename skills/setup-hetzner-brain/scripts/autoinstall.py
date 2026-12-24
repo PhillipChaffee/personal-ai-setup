@@ -13,11 +13,11 @@ HERE = Path(__file__).resolve().parent
 ARCHIVE_SHA = "7445ff446a1e67571c2e48d333de5305d3bd0fa4955618992cc1d876fb693cf1"
 
 
-def digest(data):
+def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def public_key():
+def public_key() -> str | None:
     path = os.getenv("BRAIN_SSH_PUB")
     if not path:
         return None
@@ -31,7 +31,7 @@ def public_key():
     return match[1]
 
 
-def release():
+def release() -> dict[str, bytes]:
     # No template variables from the environment or unreviewed checkout files.
     archive = (HERE.parent / "assets/brain-v1.tar.gz").read_bytes()
     if digest(archive) != ARCHIVE_SHA:
@@ -69,7 +69,7 @@ def release():
     return files
 
 
-def verify(url, files):
+def verify(url: str, files: dict[str, bytes]) -> None:
     # This value goes on a public boot command line. Exclude credentials,
     # query strings, whitespace and GRUB metacharacters.
     if not re.fullmatch(r"https://[a-zA-Z0-9][a-zA-Z0-9.-]*/(?:[a-zA-Z0-9._-]+/)*", url):
@@ -85,7 +85,7 @@ def verify(url, files):
     print(f"Encrypted Ubuntu fallback SHA-256: {digest(files['brain-v2.sh'])}")
 
 
-def main():
+def main() -> None:
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest="action", required=True)
     commands.add_parser("export").add_argument("directory", type=Path)

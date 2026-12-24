@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tty", action="store_true", help="Request a terminal for private owner prompts")
     parser.add_argument("address", type=ipaddress.IPv4Address)

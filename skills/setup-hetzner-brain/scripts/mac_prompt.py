@@ -54,12 +54,12 @@ end run
 """
 
 
-def terminal(script, *args):
+def terminal(script: str, *args: str) -> str:
     return subprocess.run(["/usr/bin/osascript", "-", *args], input=script,
                           capture_output=True, text=True, check=True, timeout=15).stdout.strip()
 
 
-def wait_result(path):
+def wait_result(path: Path) -> str:
     for _ in range(900):
         if path.exists():
             result = path.read_text().strip()
@@ -69,7 +69,7 @@ def wait_result(path):
     return ""
 
 
-def launch(command):
+def launch(command: list[str]) -> None:
     with tempfile.TemporaryDirectory(prefix="brain-prompt-") as folder:
         script = Path(folder) / "prompt"
         status = Path(folder) / "result"
@@ -91,7 +91,7 @@ def launch(command):
             print("Prompt succeeded. The window changed or is busy. Close it manually.")
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
     identity = modes.add_parser("identity")

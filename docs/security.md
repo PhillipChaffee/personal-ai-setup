@@ -20,7 +20,7 @@ Encryption protects a powered-off disk. While the brain is unlocked, administrat
 
 1. Open Hetzner Cloud, select the brain and open its web console.
 2. Enter the disk passphrase at the Ubuntu unlock prompt. Neither SSH nor Tailscale is available before this step.
-3. Wait for the machine to reappear on Tailscale. Reopen Goose Desktop. Reattach with `herdr --remote herdr@ai-brain` if coding is enabled.
+3. Wait for the machine to reappear on Tailscale. Follow [Desktop reconnect and verification](../skills/setup-hetzner-brain/references/console.md#desktop-reconnect) before sending. Reattach with `herdr --remote herdr@ai-brain` if coding is enabled.
 4. For a skill installation, sign in as `brainadmin` and run `sudo bash /opt/brain-setup/scripts/check-brain.sh` if needed. For the manual installation use `cd ~/personal-ai-setup && sudo ./scripts/check-brain.sh`. Check `sudo journalctl -u goose-serve -n 30` locally. Logs may contain private material.
 
 Keep the disk passphrase and a second recovery copy offline, separate from this machine. Losing all unlock credentials can make the disk unrecoverable. Keep access to Hetzner and its second factor independent of the brain.

@@ -15,6 +15,13 @@ class MacHandoff(unittest.TestCase):
         import installer_console
         self.console = installer_console
 
+    def test_text_frame_stops_before_console_input(self):
+        socket = Mock()
+        socket.recv.return_value = "RFB 003.008\n"
+        with self.assertRaisesRegex(SystemExit, "binary"):
+            self.console.Console(socket)
+        socket.send.assert_not_called()
+
     def test_only_one_exact_tailscale_url_goes_to_browser_via_stdin(self):
         good = "https://login.tailscale.com/a/123456789abcdef0"
         with patch("subprocess.run") as run, contextlib.redirect_stdout(io.StringIO()) as output:

@@ -10,4 +10,4 @@ jobs:
         with:
           persist-credentials: false
       - run: pip install --quiet shellcheck-py==0.11.0.1
-      - run: shellcheck scripts/*.sh
+      - run: git ls-files -z -- '*.sh' | xargs -0 shellcheck

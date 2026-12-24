@@ -1,4 +1,5 @@
 """Load a verified profile only at a recognized fresh Subiquity language screen."""
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 import getpass
 import hashlib
@@ -7,10 +8,11 @@ import struct
 import subprocess
 import sys
 import time
+from typing import Protocol
 import warnings
 
 
-def command(sha):
+def command(sha: str) -> str:
     if not re.fullmatch("[a-f0-9]{64}", sha):
         raise ValueError("Bad digest")
     return ("test ! -e /autoinstall.yaml && "
@@ -20,15 +22,20 @@ def command(sha):
             "cp -i /tmp/brain-profile /autoinstall.yaml && snap restart subiquity")
 
 
-def require(condition):
+def require(condition: bool) -> None:
     if not condition:
         sys.exit("Unrecognized console or screen. Check the private console before proceeding.")
+
+
+class ConsoleSocket(Protocol):
+    def send(self, data: bytes, /) -> None: ...
+    def recv(self, *, timeout: float) -> bytes | str: ...
 
 
 class Console:
     """Minimal RFB 3.8 client for the authenticated Hetzner WSS console."""
 
-    def __init__(self, ws):
+    def __init__(self, ws: ConsoleSocket) -> None:
         self.ws = ws
         self.buffer = bytearray()
         require(self.read(12) == b"RFB 003.008\n")
@@ -43,18 +50,21 @@ class Console:
         ws.send(struct.pack(">BxxxBBBBHHHBBBxxx", 0, 16, 16, 0, 1, 31, 63, 31, 11, 5, 0))
         ws.send(struct.pack(">BxHi", 2, 1, 0))
 
-    def read(self, n):
+    def read(self, n: int) -> bytes:
         require(n <= 4_000_000)
         while len(self.buffer) < n:
-            self.buffer.extend(self.ws.recv(timeout=8))
+            chunk = self.ws.recv(timeout=8)
+            if not isinstance(chunk, bytes):
+                sys.exit("Expected a binary console message.")
+            self.buffer.extend(chunk)
         result = bytes(self.buffer[:n])
         del self.buffer[:n]
         return result
 
-    def number(self, n):
+    def number(self, n: int) -> int:
         return int.from_bytes(self.read(n), "big")
 
-    def frame(self, rows):
+    def frame(self, rows: int) -> bytes:
         # Keep pixels in memory only. Retain only the requested rows.
         require(self.size == (1280, 800))
         self.ws.send(struct.pack(">BBHHHH", 3, 0, 0, 0, 1280, rows))
@@ -70,10 +80,10 @@ class Console:
                 pixels[start:start+w*2] = frame[row*w*2:(row+1)*w*2]
         return bytes(pixels)
 
-    def header(self, rows=144):
+    def header(self, rows: int = 144) -> str:
         return hashlib.sha256(self.frame(rows)).hexdigest()
 
-    def press(self, key):
+    def press(self, key: int) -> None:
         # Hetzner maps keysyms to physical US keys. Send Shift explicitly.
         shifted = chr(key).isupper() or chr(key) in '~!@#$%^&*()_+{}|:"<>?'
         if shifted:
@@ -85,14 +95,15 @@ class Console:
 
 
 @contextmanager
-def connection(info):
+def connection(info: Mapping[str, str]) -> Iterator[Console]:
     try:
         from websockets.sync.client import connect
+        from websockets.typing import Subprotocol
     except ImportError:
         sys.exit("Install websockets 15–17 in the provisioning Python environment.")
     require(info["wss_url"].startswith("wss://"))
     try:
-        with connect(info["wss_url"], subprotocols=["binary"], proxy=None,
+        with connect(info["wss_url"], subprotocols=[Subprotocol("binary")], proxy=None,
                      open_timeout=10, close_timeout=2, max_size=4_000_000) as ws:
             yield Console(ws)
     except Exception:
@@ -100,7 +111,7 @@ def connection(info):
         sys.exit("Console connection failed. Inspect the installer before retrying.")
 
 
-def load(info, sha):
+def load(info: Mapping[str, str], sha: str) -> None:
     with connection(info) as console:
         if console.header(80) == "a69c3d2c019f2a370b9d673781c5af134807cbf829218898280abf9be657dcb9":
             print("Guided storage detected. No input sent. Verify the disk privately.")
@@ -121,7 +132,7 @@ def load(info, sha):
 IDENTITY_SCREEN = "8a34eb18e8a19479115e3b4c106960ef662ff52f4d8f3f105e2aa838607c32f2"
 
 
-def require_identity(console):
+def require_identity(console: Console) -> None:
     # Sample across the blinking cursor. Never accept a partial match.
     for _ in range(6):
         if console.header(320) == IDENTITY_SCREEN:
@@ -130,7 +141,7 @@ def require_identity(console):
     sys.exit("Expected the first empty password field. Inspect the private console.")
 
 
-def identity(console):
+def identity(console: Console) -> None:
     """Only the owner runs this in an unrecorded, interactive Mac Terminal."""
     require(sys.stdin.isatty())
     require_identity(console)
@@ -152,7 +163,7 @@ def identity(console):
     print("After installation and Tailscale approval, use the separate Together prompt.")
 
 
-def open_login(urls):
+def open_login(urls: list[str]) -> None:
     if len(urls) != 1 or not re.fullmatch(r"https://login\.tailscale\.com/a/[a-zA-Z0-9_-]{8,128}", urls[0]):
         sys.exit("Expected one Tailscale sign-in code. Check the private console.")
     # Pass a validated URL over stdin. Never put the one-time link in argv.
@@ -160,7 +171,7 @@ def open_login(urls):
                    text=True, capture_output=True, check=True, timeout=15)
 
 
-def private(info, mode):
+def private(info: Mapping[str, str], mode: str) -> None:
     with connection(info) as console:
         if mode == "identity":
             identity(console)

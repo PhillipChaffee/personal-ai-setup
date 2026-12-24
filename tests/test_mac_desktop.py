@@ -58,6 +58,13 @@ class Desktop(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.d.verify(self.profile, self.ip, self.pin)
 
+    def test_missing_certificate_stops_before_sending_key(self):
+        with patch("http.client.HTTPSConnection") as client:
+            client.return_value.sock.getpeercert.return_value = None
+            with self.assertRaisesRegex(SystemExit, "certificate"):
+                self.d.authenticate(self.ip, self.pin, self.key)
+            client.return_value.request.assert_not_called()
+
     def test_unrelated_established_connections_cannot_pass(self):
         records = "p20\ncGoose Helper\nn100.72.0.2:65512->100.65.2.3:3284\n"
         app = "/Applications/Goose.app/Contents/Frameworks/Goose Helper.app/Contents/MacOS/Goose Helper"

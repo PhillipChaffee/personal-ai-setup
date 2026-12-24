@@ -119,6 +119,25 @@ class Services(Sandbox):
         self.assertEqual(pi["apiKey"], "$" + go["api_key_env"])
 
 
+class Transfer(Sandbox):
+    def test_mac_transfer_contains_the_files_for_both_installers(self):
+        guide = (ROOT / "docs/setup.md").read_text()
+        block, = [b for b in re.findall(r"```bash\n(.*?)```", guide, re.S) if "tar -czf" in b]
+        self.fake("ssh", '[[ $* == *StrictHostKeyChecking=yes* && $* == *ForwardAgent=no* ]]\nbash -c "${!#}"')
+        result = subprocess.run(["bash", "-c", block], cwd=ROOT, env=self.env,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        dest = self.tmp / "personal-ai-setup"
+        files = ("scripts/common.sh", "scripts/check-storage.sh", "scripts/check-brain.sh",
+                 "scripts/setup-brain.sh", "scripts/setup-coding.sh", "scripts/vps/systemd/goose-serve.service",
+                 "scripts/vps/systemd/herdr.service", "config/goose/config.yaml",
+                 "config/goose/custom_providers/together.json", "config/coding/opencode.json",
+                 "config/coding/models.json", "config/coding/settings.json", "config/herdr/config.toml")
+        self.assertEqual({str(f.relative_to(dest)) for f in dest.rglob("*") if f.is_file()}, set(files))
+        for name in files:
+            self.assertEqual((dest / name).read_bytes(), (ROOT / name).read_bytes())
+
+
 class Installation(Sandbox):
     """Exercise both scripts in a temporary tree without sudo or live hosts."""
 
@@ -132,7 +151,13 @@ class Installation(Sandbox):
         (self.tmp / "usr/local/bin").mkdir(parents=True)
         (self.tmp / "etc").mkdir()
         self.fake("ssh-keygen", "exit 0")
-        self.fake("systemctl", "exit 0")
+        self.fake("systemctl", """
+echo "$*" >> "$HOME/systemctl.log"
+if [[ $1 == daemon-reload ]]; then
+  touch "$HOME/reloaded"
+elif [[ $1 == show && -e $HOME/reloaded ]]; then
+  echo "${DROP_INS:-}"
+fi""")
         self.fake("tailscale", "echo 100.64.1.2")
         self.fake("runuser", 'shift 3; exec "$@"')
         self.fake("tar", "exit 0")
@@ -189,11 +214,57 @@ start_service() { echo "$1" >> "$HOME/services"; }
         self.command(*self.base)
         self.assertEqual(config.read_text(), "# my edit\n")
         self.command(*self.coding)
+        self.assertFalse((self.tmp / "etc/systemd/system/brain-ssh.service.d").exists())
         self.assertTrue((self.tmp / "data/herdr/.pi/agent/models.json").exists())
         self.assertTrue((self.tmp / "data/herdr/.config/opencode/opencode.json").exists())
         self.assertEqual((files / "pairing.env").read_text(), pairing)
         self.assertEqual((self.tmp / "services").read_text().splitlines(),
                          ["goose-serve.service", "goose-serve.service", "herdr.service"])
+
+    def assisted_install(self):
+        self.command(*self.base, stdin="demo-key\n")
+        unit = self.tmp / "etc/systemd/system/brain-ssh.service"
+        unit.parent.mkdir(parents=True)
+        original = self.tmp / "opt/brain-setup/brain-ssh.service"
+        original.parent.mkdir(parents=True)
+        original.write_bytes((ROOT / "skills/setup-hetzner-brain/assets/brain-ssh.service").read_bytes())
+        unit.write_bytes(original.read_bytes())
+        return unit, unit.parent / "brain-ssh.service.d/coding.conf"
+
+    def test_private_ssh_adds_only_coding_user_after_success(self):
+        unit, override = self.assisted_install()
+        admin = unit.read_text()
+        self.assertFalse(override.exists())
+        self.command(*self.coding)
+        text = override.read_text()
+        start, = [line for line in admin.splitlines() if line.startswith("ExecStart=")]
+        expected = start.replace("AllowUsers=brainadmin", '"AllowUsers=brainadmin herdr"')
+        self.assertEqual(text.splitlines(), ["[Service]", "ExecStart=", expected])
+        self.assertEqual((self.tmp / "systemctl.log").read_text().splitlines()[-1], "daemon-reload")
+        if sys.platform != "darwin":
+            self.env["XDG_RUNTIME_DIR"] = str(self.tmp)
+            self.command("systemd-analyze", "--user", "--man=no", "--generators=no", "verify", unit)
+        self.env["DROP_INS"] = str(override)
+        self.command(*self.coding)
+        self.assertEqual(override.read_text(), text)
+        self.assertEqual(unit.read_text(), admin)
+        override.write_text("custom policy")
+        self.command(*self.coding, success=False)
+        self.assertEqual(override.read_text(), "custom policy")
+
+    def test_unloaded_private_ssh_override_blocks_coding(self):
+        _, override = self.assisted_install()
+        self.env["DROP_INS"] = str(override.parent / "other.conf")
+        self.command(*self.coding, success=False)
+        self.assertFalse(override.exists())
+        self.assertFalse((self.tmp / "data/herdr/.ssh/authorized_keys").exists())
+
+    def test_refuse_to_change_custom_private_ssh(self):
+        unit, override = self.assisted_install()
+        unit.write_text(unit.read_text().replace("brainadmin", "other"))
+        self.command(*self.coding, success=False)
+        self.assertFalse(override.exists())
+        self.assertFalse((self.tmp / "data/herdr/.ssh/authorized_keys").exists())
 
     def test_coding_prepares_matching_plugin_with_temporary_node(self):
         self.command(*self.base, stdin="demo-key\n")
@@ -221,6 +292,7 @@ start_service() { echo "$1" >> "$HOME/services"; }
         self.assertIn("OpenCode plugin installation failed", output)
         self.assertEqual((self.tmp / "services").read_text(), "goose-serve.service\n")
         self.assertFalse(list(marker.parent.glob(".node-setup.*")))
+        self.assertFalse((marker.parent / ".ssh/authorized_keys").exists())
         marker.unlink()
         self.command(*self.coding)
         self.assertEqual((self.tmp / "services").read_text(), "goose-serve.service\nherdr.service\n")

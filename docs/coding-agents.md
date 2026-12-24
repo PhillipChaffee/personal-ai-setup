@@ -6,11 +6,22 @@ Finish [Goose Desktop setup](setup.md) first. Skip this page for a chat-only bra
 
 Install the [herdr Mac client](https://github.com/herdrdev/herdr/releases/tag/v0.9.1). This procedure assumes MagicDNS resolves `ai-brain`. If your hostname differs, create an SSH alias named `ai-brain` for its tailnet name. Keep SSH agent forwarding off.
 
-On the Mac, copy your **public** key and start the optional setup.
+For both manual and assisted installs, [verify the host and copy the setup files](setup.md#copy-the-setup-files) from the Mac. Stop at the end of that section. The assisted install keeps the chat tools under `/opt/brain-setup` and omits coding tools.
+
+Use the same verified host. Set `BRAIN_SSH_PUB` to the path of the public key for the coding account. On the Mac, run the following commands.
 
 ```bash
-scp ~/.ssh/id_ed25519.pub brainadmin@ai-brain:mac.pub
-ssh -t brainadmin@ai-brain 'cd ~/personal-ai-setup && sudo ./scripts/setup-coding.sh ~/mac.pub'
+scp -o ForwardAgent=no -o StrictHostKeyChecking=yes "${BRAIN_SSH_PUB:?Set the public key path}" brainadmin@ai-brain:mac.pub &&
+ssh -t -o ForwardAgent=no -o StrictHostKeyChecking=yes brainadmin@ai-brain \
+  'cd ~/personal-ai-setup && (command -v git || (sudo apt-get update && sudo apt-get install -y git)) && sudo ./scripts/setup-coding.sh ~/mac.pub'
+```
+
+If setup reports a custom SSH policy, stop and review it. On a keyed assisted install, setup adds `herdr` to the private SSH service after the coding service starts. When prompted, run `sudo systemctl restart brain-ssh.service` in the **Hetzner web console**. Restarting SSH can close your remote session. Leave the stock SSH units masked.
+
+The manual install uses Ubuntu's SSH service. Skip the private service restart there. On either install, verify the coding login on the Mac before attaching.
+
+```bash
+ssh -o ForwardAgent=no -o StrictHostKeyChecking=yes herdr@ai-brain 'herdr status server'
 herdr --remote herdr@ai-brain
 ```
 

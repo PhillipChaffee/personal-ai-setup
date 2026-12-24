@@ -14,6 +14,29 @@ if ! ssh-keygen -lf "$work/mac.pub" >/dev/null || [[ $(awk 'END{print NR}' "$wor
   fail "expected one SSH public key"
 fi
 
+unit=/etc/systemd/system/brain-ssh.service
+original=/opt/brain-setup/brain-ssh.service
+override=$unit.d/coding.conf
+if [[ -e $unit || -e $original ]]; then
+  cmp -s "$unit" "$original" || fail "unexpected private SSH service, review it before enabling coding"
+  systemctl is-active --quiet brain-ssh.service || fail "private SSH is inactive"
+  # The keyed installer runs sshd with -f /dev/null, so sshd_config.d has no effect.
+  if [[ $(grep -c '^ExecStart=' "$unit") != 1 ]] ||
+      ! grep -q '^ExecStart=.* -o AllowUsers=brainadmin ' "$unit"; then
+    fail "unknown private SSH policy"
+  fi
+  {
+    printf '[Service]\nExecStart=\n'
+    sed -n 's/^\(ExecStart=.* -o \)AllowUsers=brainadmin /\1"AllowUsers=brainadmin herdr" /p' "$unit"
+  } > "$work/coding.conf"
+  systemctl daemon-reload
+  overrides=$(systemctl show brain-ssh.service -p DropInPaths --value)
+  [[ -z $overrides || $overrides == "$override" ]] || fail "review existing private SSH overrides"
+  if [[ -e $override || -L $override ]]; then
+    cmp -s "$override" "$work/coding.conf" || fail "existing coding SSH policy differs"
+  fi
+fi
+
 download https://github.com/herdrdev/herdr/releases/download/v0.9.1/herdr-linux-x86_64 \
   herdr 2a02fed16beb651ef006e1d43f048f652ca4dc58ad053cd2d44450563d5c54b7
 opencode_version=1.18.32
@@ -39,10 +62,7 @@ as_herdr() {
   runuser -u herdr -- env -i HOME="$home" USER=herdr PATH=/usr/local/bin:/usr/bin:/bin "$@"
 }
 as_herdr mkdir -p "$home"/{.ssh,repos,worktrees}
-if [[ ! -e $home/.ssh/authorized_keys ]]; then
-  # shellcheck disable=SC2016  # The coding account resolves its own HOME.
-  as_herdr sh -c 'set -C; cat > "$HOME/.ssh/authorized_keys"' < "$work/mac.pub"
-elif ! cmp -s "$work/mac.pub" "$home/.ssh/authorized_keys"; then
+if [[ -e $home/.ssh/authorized_keys ]] && ! cmp -s "$work/mac.pub" "$home/.ssh/authorized_keys"; then
   fail "existing coding SSH key differs, review it before changing access"
 fi
 seed herdr herdr/config.toml "$home/.config/herdr/config.toml"
@@ -74,5 +94,15 @@ for _ in {1..15}; do
   sleep 1
 done
 as_herdr herdr status server | grep -Fx "status: running" || fail "herdr is not ready"
+if [[ ! -e $home/.ssh/authorized_keys ]]; then
+  # shellcheck disable=SC2016  # Run the write with the coding account's permissions.
+  as_herdr sh -c 'set -C; cat > "$HOME/.ssh/authorized_keys"' < "$work/mac.pub"
+fi
+if [[ -f $work/coding.conf ]]; then
+  install -d -m 0755 "$unit.d"
+  install -m 0644 "$work/coding.conf" "$override"
+  systemctl daemon-reload
+  echo "To activate coding access, run sudo systemctl restart brain-ssh.service in the Hetzner console."
+fi
 echo "Attach from the Mac with herdr --remote herdr@$(tailscale ip -4 | head -n1)"
 echo "Verify one coding task with each agent before using a private project."

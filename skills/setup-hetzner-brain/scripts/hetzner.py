@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from typing import Any
 
 import autoinstall
 
@@ -18,14 +19,18 @@ FIREWALL = "ai-brain-private"
 LABEL = "brain-install"
 
 
-def check(ok, reason):
+JsonObject = dict[str, Any]
+ServerPlan = tuple[str, int, str, str, str, int | None]
+
+
+def check(ok: object, reason: str) -> None:
     if not ok:
         raise SystemExit(reason)
 
 
-def project_key():
+def project_key() -> bytes:
     token = os.getenv("HCLOUD_TOKEN")
-    context = os.getenv("HCLOUD_CONTEXT")
+    context = os.getenv("HCLOUD_CONTEXT", "")
     check(bool(token) != bool(context), "Set exactly one of HCLOUD_TOKEN or HCLOUD_CONTEXT.")
     if token:
         return token.encode()
@@ -36,11 +41,11 @@ def project_key():
 
 
 @cache
-def initial_project():
+def initial_project() -> bytes:
     return project_key()
 
 
-def hcloud(*args, action=False, data=None):
+def hcloud(*args: str | int, action: bool = False, data: bytes | None = None) -> Any:
     check(project_key() == initial_project(), "Project changed during this command. Stop and reconcile inventory.")
     # Keep CLI config, debug settings and credentials from other projects out.
     # Both output streams of 'server create' may contain the root password.
@@ -69,13 +74,13 @@ def hcloud(*args, action=False, data=None):
         return json.loads(result.stdout)
 
 
-def one(items, key, value):
+def one(items: list[JsonObject], key: str, value: str | int) -> JsonObject:
     matches = [item for item in items if item[key] == value]
     check(len(matches) == 1, f"Missing or ambiguous {key} for {value}. Check the live catalog.")
     return matches[0]
 
 
-def quote(args, profile):
+def quote(args: argparse.Namespace, profile: bytes) -> str:
     for value in (args.kind, args.location):
         check(re.fullmatch("[a-z][a-z0-9-]{0,40}", value), "Use a catalog name.")
     kind = hcloud("server-type", "describe", args.kind)
@@ -90,7 +95,7 @@ def quote(args, profile):
           and not re.search("desktop|arm64|aarch64", media), "Select Ubuntu Server 24.04 amd64.")
     pricing = hcloud("api", "/pricing")["pricing"]
 
-    def monthly(item):
+    def monthly(item: JsonObject) -> Decimal:
         location = one(item["prices"], "location", args.location)
         amount = Decimal(location["price_monthly"]["gross"])
         check(amount.is_finite() and amount >= 0, "Invalid price.")
@@ -113,14 +118,14 @@ def quote(args, profile):
     return code
 
 
-def private_firewall(number, code):
-    fw = hcloud("api", f"/firewalls/{number}")["firewall"]
+def private_firewall(number: int, code: str) -> JsonObject:
+    fw: JsonObject = hcloud("api", f"/firewalls/{number}")["firewall"]
     check(fw["id"] == number and fw["name"] == FIREWALL and fw["labels"].get(LABEL) == code
           and fw["rules"] == [], "Stop. Unexpected firewall identity or rules.")
     return fw
 
 
-def inspect(number, expected=None):
+def inspect(number: int, expected: ServerPlan | None = None) -> tuple[str, int | None]:
     server = hcloud("api", f"/servers/{number}")["server"]
     code = server["labels"].get(LABEL, "")
     check(server["id"] == number and server["name"] == NAME and re.fullmatch("[0-9a-f]{16}", code)
@@ -139,7 +144,7 @@ def inspect(number, expected=None):
     return code, iso
 
 
-def eject(args):
+def eject(args: argparse.Namespace) -> None:
     code, iso = inspect(args.id)
     check(code == args.label, "Wrong installation label. Do not eject media.")
     if iso is None:
@@ -150,13 +155,13 @@ def eject(args):
     check(inspect(args.id) == (code, None), "Verify ejection in the console before proceeding.")
 
 
-def previous(kind, name):
+def previous(kind: str, name: str) -> list[JsonObject]:
     entries = hcloud(kind, "list")
     check(isinstance(entries, list), f"Unexpected {kind} inventory. Stop and check the CLI.")
     return [entry for entry in entries if entry["name"] == name or LABEL in entry["labels"]]
 
 
-def provision(args, code, profile):
+def provision(args: argparse.Namespace, code: str, profile: bytes) -> None:
     check(args.approval == code, "Quote changed or approval missing. Reconfirm the estimate.")
     servers = previous("server", NAME)
     if servers:
@@ -186,7 +191,7 @@ def provision(args, code, profile):
     print("Boot requested. Open the Hetzner console to confirm the installer.")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="mode", required=True)
     commands.add_parser("status").add_argument("id", type=int)
