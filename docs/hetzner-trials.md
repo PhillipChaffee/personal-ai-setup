@@ -1,0 +1,133 @@
+# Base brain installation trials
+
+December 15–16, 2026, from an Apple silicon Mac with hcloud 1.69.0 and Goose Desktop 1.50.1. Started at fdbdc8b. The installer pins Goose 1.51.0. No coding agents requested.
+
+## Installer verification
+
+Hetzner reported CPX32 available in hel1, with 4 shared x86 CPUs, 8 GB RAM and 160 GB disk. Public ISO 122900 was Ubuntu Server 24.04.3 amd64. Gross prices were USD 35.49/month plus 0.60 for IPv4, or 0.0579/hour combined. All five trials started with all 14 hcloud inventory categories empty. Each server was off with exactly one applied, empty firewall before ISO attachment and boot. IDs stay in the private ledger.
+
+1. The original 13,578-byte profile produced the language menu. The installer reported NoCloud. Fetching Hetzner metadata returned SHA-256 `4cd7a792ee1ca9785f6c0d7d1c44b452de33e24a7a07a3655262bd32f5b1e229`. The live root lacked /autoinstall.yaml. Copying the matching profile there and restarting Subiquity reached guided storage. The server, its two primary IPs and firewall were removed and empty inventory confirmed.
+2. A fresh server used an Ed25519 test identity and the earlier bundle. Profile SHA-256 was `25aa98ae6ff0c634c736ec0247d5cfd8747d562f2b44d8b3be466d0c54802d84`. Initial console typing lost Shift. Cancelling the line and retrying with explicit Shift events reached guided storage. A repeat detected that screen and sent no input. After approval for this disk only, the operator used synthetic credentials. The installer showed ext4 on LVM over dm-crypt backed by crypto_LUKS, plus boot and EFI partitions. Both TCP 22 and 3284 timed out from the Mac via public IPv4 and IPv6 during installation. Ubuntu completed installation. The helper detached the ISO at the media removal prompt and confirmed ISO None. Disk unlock succeeded, then first boot passed the storage guard and reached Tailscale sign-in. The Mac session was interrupted before authorization. The server ran for about 9.5 hours. After resuming, the in-memory test credentials were gone and no new matching peer appeared on the Mac. Cleanup removed the server, firewall and both IPs. The full inventory was empty.
+3. The rebuilt bundle SHA-256 was `7be59e0f3ac0028063a2aa7ccd5f4626df5bd20f85991f3fa70cfb4b19ef87a2` on both Mac and Linux. The 15,344-byte profile with the owner's public key had SHA-256 `e8306314a86753757d5b541c24719a5bd6ca55460d1edc19e94e0a6b9010b01e`. A temporary Mac timer guarded cleanup for this unique label. The loader declined an early attempt during boot. After the language menu appeared the committed command reached guided storage with no manual profile transfer. The sole 152.589 GiB disk matched the plan. After owner approval, the installer configured dm-crypt, LVM and the encrypted root. The four public port checks timed out again during installation. Before staging, curtin stopped at apt-get update with exit code 100. The noble-security universe English translation index had a different size from its signed metadata. Cleanup returned the project to empty. The next profile skips optional translations and requests three retries for transient downloads.
+4. On commit 6290a01, the 15,420-byte profile had SHA-256 `6c15ffabae0bd1bbf6fd16040033dd5cf1d593c522cc9b9ec7871c5f6f749351`. Both independent archive rebuilds matched the committed bytes. The guarded load command reached guided storage from the language screen. With standing approval for disposable test disks, the operator confirmed the only disk, selected encrypted LVM and used fresh synthetic credentials. The installer shell confirmed ext4 on LVM inside crypto_LUKS and the target APT settings (translations disabled, three retries). A trial-only systemd override disabled [automatic Goose session naming](https://goose-docs.ai/docs/guides/sessions/session-management/) to avoid a separate model call. Ubuntu finished security updates and reported installation complete. At the media prompt, eject and status both verified ISO None. Unlock succeeded, first boot passed its storage check and the private Tailscale sign-in prompt appeared.
+
+### Trial 4 after unlock
+
+The first Tailscale sign-in timed out. From the installed console the operator verified the original process had stopped, ran the storage check again (including /swap.img) and resumed first-boot.sh. The owner approved the second prompt. The peer's machine ID matched on both ends. The normal SSH service and socket were masked. Mac OpenSSH 10.3 printed a banner comment on stdout before the key, so the original parser stopped. The revised helper accepted the single Ed25519 record matching the console, with strict checking. The automation shell lacked the user's agent socket. Using the authorized Mac session's agent succeeded as brainadmin on ai-brain without forwarding. The hostname check worked directly from the documented Mac recovery snippet.
+
+Pasting through the web console yielded an empty or invalid key. The owner changed the trial administrator password privately, then supplied the Together key at a hidden prompt over pinned SSH from Mac Terminal. Goose installed, but its systemd startup check rejected the service's private bind of /data/goose. A temporary systemd unit reproduced the bind on the encrypted root device while the host had no such overlay. The revised check inspects PID 1's mount table. The operator verified the new script checksum on the server and resumed setup in place. This was a **repaired installation**.
+
+Goose 1.51.0 started and both services were enabled. The completion marker existed. Provider and pairing files were root-owned mode 600 under a mode-700 directory. Authenticated ACP initialization passed, the invalid-key check passed, and the Mac TLS comparison matched twice-observed console output. Only the tailnet address listened on 22 and 3284. Both public ports timed out over IPv4 and IPv6 from the Mac. No coding service was installed. Session count was zero before Desktop testing.
+
+A second run of `sudo bash /opt/brain-setup/scripts/setup-brain.sh` completed without another credential prompt. The admin cannot change directory into the root-only setup tree. Use absolute paths with sudo. The same TLS fingerprint matched from the Mac. The operator rebooted, unlocked once, and confirmed a different boot ID, identical SSH host key and peer ID, skipped first-boot unit, successful storage guard, automatic private listeners and matching TLS certificate. The Mac rejected a deliberately incorrect TLS fingerprint.
+
+A private TCP connection was observed before reboot, but the latest pre-reboot check found no saved messages. No Desktop reply or conversation continuity was confirmed. No separate provider probe ran. UI automation was unavailable. The Mac did not show a connected Goose socket at the post-reboot check. The trial's server, both IPs and firewall were deleted and all 14 Hetzner categories verified empty. The owner removed the Tailscale machine. Its disappearance was verified from the Mac before the next purchase.
+
+The revised archive built identically on both platforms with SHA-256 `7da788a5cb86b39353c3f8d830c14e24e8c6e36f1242107fed290fe8a21d7eb6`. The revised keyed profile SHA-256 was `9751df2c7658d5118687dccd5c4d908a0d26602ed2e92c3b35b9bd8593ee48b0`.
+
+### Trial 5 from the rebuilt release
+
+Started from b746d08 with a new run label, no trial peer on the Mac, empty Hetzner inventory, a verified SSH agent identity and a timed deletion guard. The guard and all trial IDs live outside the checkout. Live pricing, availability and ISO matched the earlier plan. The normal loader moved the untouched language menu to guided storage. Both the profile fetched from Hetzner and /autoinstall.yaml matched the 15,452-byte release above. The sole 152.589 GiB disk matched the approved trial. The operator used new throwaway credentials. Public connection attempts to both ports timed out over IPv4 and IPv6.
+
+The target showed ext4 on LVM over crypto_LUKS, the expected APT options and the trial-only session-naming override. Ubuntu reported installation complete. Before reboot the installed check-storage.sh matched the repository SHA-256 `59e2522d109b92e413dc833017e792d5ae6a48f1a91475240368c74ad462cf89`. Both OpenSSH defaults were masked and brain-setup was enabled. No repair or file transfer was needed. The helper detached the ISO at the media prompt and verified ISO None. After one unlock the installed system reached Tailscale enrollment.
+
+The ten-minute Tailscale prompt expired. The operator checked that the service had stopped and no completion marker existed. The installed storage guard passed again with /swap.img active. Running `sudo bash /opt/brain-setup/scripts/first-boot.sh` from the administrator's home reached sign-in again without disk changes. The second prompt also timed out. No new peer appeared on the Mac. This trial ended before private SSH, Goose startup, model use or Desktop verification. The server, its two primary addresses and firewall were deleted. All 14 Hetzner inventory categories were empty.
+
+[Canonical's documented search order](https://canonical-subiquity.readthedocs-hosted.com/en/latest/tutorial/providing-autoinstall.html) explains why the live-root file takes precedence. [NoCloud's seed layout](https://docs.cloud-init.io/en/latest/reference/datasources/nocloud.html) differs from Hetzner's userdata URL. Separately, inspection of the newer 24.04.5 ISO found its embedded NoCloud seed. A local QEMU boot with cloud-config-url issued five requests to a simulated endpoint. That experiment did not establish reliable autoinstall and is outside the deployment path.
+
+## Mac handoff trials on December 22
+
+Both purchases used the same plan, price and ISO as above. Each began with an empty Hetzner project, a distinct run label, a private ledger and a local deletion timer. An installer-only test override disabled paid session naming. The override is absent from the distribution.
+
+### Trial 6
+
+At e370719 the keyed profile matched trial 5. The loader reached guided storage. The installed system used LVM inside LUKS. Ubuntu finished, the ISO detached and the disk unlocked. The owner approved Tailscale. The Mac verified the console fingerprint and machine ID and logged in over key-only SSH without agent forwarding. Public probes timed out. The owner reported that sudo rejected the password entered through the web console. The cause of the mismatch was unconfirmed. This deployment stopped before Goose setup. Deletion removed the server, both primary IPs and firewall. All 14 categories were empty. The owner removed the old Tailscale device and the Mac confirmed its disappearance.
+
+### Trial 7
+
+The Mac handoff code in 252f72b produced a 15,484-byte keyed profile with SHA-256 `014e82a64fe6a40005b5322bf4ab8252fd78149dce917fecfeb5846a79dc3cf3`. The exported installer SHA-256 was `b18a9ac9c8c8fe0ed8acdde833fa9cb83df4ce64bdae6a2cfb1a279ac1c2c10c`. All three export checksums passed. The embedded archive matched trial 5.
+
+The owner entered the Ubuntu password twice in a separate Mac Terminal. Ubuntu finished installation and the helper confirmed the ISO was detached. After unlock, enroll opened the private Tailscale approval page directly on the Mac. The resulting machine ID matched on both ends. The console and Mac SSH fingerprints agreed. Login as brainadmin succeeded without forwarding. The root filesystem was ext4 on LVM inside LUKS and /swap.img was active. Both default SSH units were masked.
+
+The operator left the web console's hidden provider field empty and verified the first setup process had exited before opening the pinned Mac Terminal. The new password worked with sudo. The installed first-boot script completed on the same disk, including the authenticated and invalid-key ACP checks. The completion marker was present. This run required no server-side repair. Goose 1.51.0 and private SSH were active and enabled. Only the Tailscale address listened on ports 22 and 3284. Public IPv4 and IPv6 attempts to both ports timed out during installation and again with Goose running. The Mac accepted the TLS certificate obtained over pinned SSH and rejected a changed fingerprint. There was no coding service.
+
+The first reboot changed the boot ID and preserved the SSH key, Tailscale machine ID and TLS fingerprint. The completion condition skipped first boot. Both services started without manual intervention. A Mac request to the pinned ACP endpoint with an invalid pairing key returned HTTP 401. The owner entered the Ubuntu password at sudo in a private Mac Terminal. Rerunning the installed base setup passed and left the same TLS fingerprint. The server had no saved turns at this point.
+
+The owner reported a startup warning and choosing the default retry. On the installed Desktop 1.50.1 build, **Disable External Backend & Retry** turns off the remote backend. There was no private socket at the time of the reported provider error. After restoring the pairing and restarting Desktop, the Mac and server both showed private connections. The owner then reported **Invalid directory path**. The remote working directory field was blank. The installed client uses a local path in that case. The operator verified the service's working directory and owner on Ubuntu, changed only the trial's directory field to `/data/goose` and restarted Desktop. The field persisted. The setup guide now includes this value and instructions for the startup warning.
+
+The owner reported a correct first reply and recall of Maple 47 after the operator quit and reopened Desktop. The operator then quit Desktop before shutting down the VM, verified the powered-off state, powered it on and unlocked the disk once. A third boot ID, matching machine identity, unchanged SSH and TLS fingerprints, masked stock SSH, automatic private listeners and a skipped setup unit were verified. Both public ports timed out over both IP families. A wrong TLS fingerprint failed and a wrong pairing key again returned HTTP 401. Reopening Desktop established connections to the same private service without re-pairing.
+
+The owner confirmed the same answer after the server reboot. The authenticated check passed again. The credential directory was root-owned mode 700 and both files were root-owned mode 600. Read-only counts showed a single populated session. Its 13 records contained one initial test prompt, two follow-up prompts and three text replies containing the project name, each in order. The other records were two assistant tool requests, two tool responses and three more user-role text records. They were not repeats of the requested prompts. No raw message contents were collected in the report.
+
+The session provider was Together. Session model metadata matched GLM-5.3-Flash. Five message records identified this provider and model. Three user sends cannot establish a three-call billing cap. No separate provider probe was run. The optional probe's original configuration keys were absent after Desktop use. Its exact-file check would skip this configuration. Use session evidence for the active model.
+
+### Window handling and verification limits
+
+On the Mac, a synthetic error window remained visible after another window succeeded and closed. The private authentication and pairing windows also exited after the owner completed them. The launcher matches the new window ID and terminal device, checks that it still has a single idle tab and leaves Terminal preferences unchanged. The trial used the same identity and enrollment commands as the skill. The auto-close launcher was added after the Ubuntu and Together steps. Its pairing mode ran on this installation. The revised prompt wording and the complete four-field guide have not been through a second clean installation.
+
+The Mac suite passed 75 of 76 cases after the billing guidance change. The only skip, target staging, passed in a separate 18-test installer run on Ubuntu 24.04 amd64. The archive and the entire keyed export rebuilt byte-for-byte on the Mac. ShellCheck, offline links, actionlint, offline zizmor, strict yamllint, diff checks and a redacted branch secret scan passed locally. No hosted CI run was requested.
+
+### Cleanup and cost
+
+The operator quit Goose and cleared only the disposable external pairing after matching the exact trial URL, certificate, directory and field names. The trial timer was retired. Deletion removed the final server, its two auto-delete primary IPs and the labeled firewall. Repeated checks found all 14 Hetzner inventory categories empty. The owner removed the final machine in the Tailscale admin console. With Tailscale running, both December 22 peer IDs and addresses were absent from the Mac. There were no trial-specific policy changes.
+
+The first five trials accounted for about 15 started hours. Trial 6 used one more and trial 7 used two. At the quoted gross USD 0.0579 per started hour for the server and IPv4 combined, the campaign estimate is about USD 1.04. This excludes provider charges. No invoice was queried.
+
+## Earlier verification scope
+
+On Ubuntu 24.04 arm64, 60 offline tests passed, including staging on a synthetic x86 target with real systemd tooling. The Mac passed 59 and skipped the Linux staging test. OpenSSH configuration inspection on Ubuntu confirmed public-key authentication, a single tailnet listener and disabled forwarding. The ARM64 build of Goose 1.51.0 passed the authenticated and invalid-key ACP checks in an isolated network namespace using a simulated Tailscale address, with the same certificate across process restarts. Running the amd64 binary under user-mode emulation failed with an internal QEMU error. The Mac's system Bash originally continued after two failed checks in the manual fallback. Explicit exits now reject a bad SSH target and the wrong certificate. Offline tests alone do not satisfy [A1–A5](acceptance.md).
+
+## Post-trial skill review
+
+Reviewed the 18 changes from fdbdc8b through 00da1b3. The new release below was tested locally. Trial 7 remains evidence for the preceding release.
+
+Five independent agents without the guide worked through a short-deadline pairing, disconnected Tailscale, changed model settings and a one-request cap. Three proposed SSH tunnels. None provided a working automatic pairing and authenticated Desktop check. With the previous skill, an agent protected the disk and purchase but could only offer manual pairing. All five fresh agents with the revised skill selected automatic pairing for a blank profile, preserved earlier pairings, required verification, recognized migrated settings and withheld the resend. Separate interruption tests covered uncertain purchases, the installer shell, mismatched fingerprints, interrupted sends and recovery after unlock.
+
+The review reproduced a project configuration change during inventory and a service-only unencrypted mount. New checks compare project identity before each CLI call and inspect both host and service mounts. Tests also caught a missing Mac CLI directory in the Terminal launcher, an ambiguous null model, and ACP replies that did not match the initialization request.
+
+On macOS and Ubuntu 24.04 arm64, each suite passed 88 of 89 tests. Target staging ran on Ubuntu and QR decoding ran on Mac. All 89 passed on at least one platform. A local TLS fixture verified rejection of wrong pins before key transmission, invalid keys and unrelated ACP responses. Synthetic configuration tests exercised the [Goose 1.51.0 provider format](https://github.com/aaif-goose/goose/blob/v1.51.0/documentation/docs/guides/config-files.md) and the original flat format without contacting Together.
+
+Two loopback runs connected the installed Desktop 1.50.1 to its bundled server with temporary settings. The last repeat passed server authentication but timed out waiting for Desktop. The temporary-home launches triggered a macOS Keychain prompt. The test processes exited and the temporary VM was deleted. Do not repeat temporary-home GUI launches as part of offline tests. The new SSH-to-Desktop handoff and disconnected-tailnet UI behavior still need full remote verification. No new cloud purchase or inference request was made.
+
+Both platforms reproduced the generic release. SHA-256 values follow.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Embedded archive | `7445ff446a1e67571c2e48d333de5305d3bd0fa4955618992cc1d876fb693cf1` |
+| Generic user data | `1598dd88a8c153d1e8b4d84cb09b6b7b801cc5d1cf538fda61d0e87212817979` |
+| Generic brain-v2.sh | `91066afbc8660aa3ad49b800384be437de0a54999431e7debdda086927c8a397` |
+| Mac keyed user data, 16,320 bytes | `722287b52e5791a1e13d52015485c838322017623a849ed1fd8a5818cfcd8a33` |
+
+Use the fresh quote for the actual public key on every deployment.
+
+## Trial 8
+
+On December 22, 2026, a fresh CPX32 in Helsinki used commit a2cbacf and the 16,320-byte keyed profile above. The project was empty before purchase. The operator verified the empty firewall before boot, used ISO 122900 and waited for the language menu after an early load stopped. The guarded loader reached guided storage. The operator matched the sole 152.589 GiB disk to the disposable server, used the approved synthetic LUKS passphrase and confirmed erasure. The owner set the Ubuntu password through Mac Terminal. Ubuntu completed installation and the helper confirmed ISO removal at the media prompt.
+
+After unlock, the skill opened Tailscale approval in the Mac browser. The owner approved the new device. The console and Mac SSH fingerprints matched and both ends reported the same Tailscale machine ID. The operator verified key-only private access without agent forwarding, masked stock SSH, encrypted root on LVM inside LUKS and a swap file on root. After stopping the empty console prompt and confirming setup had exited, the owner entered the Together key privately in Mac Terminal. The installed release completed without manual repairs or test overrides.
+
+### Automatic Desktop pairing and persistence
+
+Goose 1.51.0 and private SSH listened only on the Tailscale IPv4 address. Public IPv4 and IPv6 attempts to ports 22 and 3284 timed out during installation, with Goose running and after reboot. The Mac matched the certificate from pinned SSH and rejected a changed fingerprint. An invalid key returned HTTP 401 before and after reboot. Authenticated ACP initialization passed.
+
+With Desktop 1.50.1 quit and the normal Mac profile unpaired, the owner entered the Ubuntu password once for automatic pairing. The helper saved the pairing and opened Desktop. No manual key copy, directory change or temporary home was needed. The separate verification command passed after pairing, after restarting Desktop and after rebooting the server. The installed offline provider check passed before chatting, before and after repeating base setup, and after the final turn.
+
+Repeating base setup preserved the certificate and pairing. With the server confirmed off, the Mac still briefly listed the peer as online, but verification failed. After power-on and one unlock the boot ID changed. Both private services started automatically, first boot was skipped and no coding service was installed. The machine ID, address and both fingerprints were unchanged.
+
+The owner reported Maple 47 for the initial message, after restarting Desktop and after rebooting the brain. Read-only checks found one populated session with one initial prompt, two follow-ups and three assistant text replies in order. Its 11 records also included a tool request, a tool response and three other user-role records. Session metadata confirmed Together and GLM-5.3-Flash. Four message records named that provider and model. The exact number of billed calls is unknown. No separate inference probe ran.
+
+The migrated provider and model fields matched and both original flat defaults were absent. The credential directory was root-owned mode 700 and both files were root-owned mode 600. All private Mac Terminal launches reported success without needing manual window cleanup.
+
+### Rejection and recovery
+
+With Desktop quit between cases, the operator changed only the verified disposable pairing. A changed certificate fingerprint produced a startup warning reported by the owner. The Mac had no established Goose connection and the skill rejected the saved settings. The operator restored the verified fingerprint.
+
+For a real disconnect, temporary systemd timers stopped and restarted only the trial server's Tailscale daemon. Neither the Mac network nor shared policy changed. The owner saw the startup warning. The Mac showed the peer offline and verification stopped. After automatic recovery, verification accepted the credentials but correctly reported no Desktop connection. Reopening Desktop restored the original verified pairing on the same boot.
+
+With the correct certificate and a deliberately invalid pairing key, both machines showed an established TCP connection. The owner confirmed a warning, and the skill rejected ACP initialization. A socket alone cannot prove authentication. The external backend stayed enabled during the failure tests. No chat was sent to test an error.
+
+### Trial 8 cleanup and cost
+
+The wrong-key warning blocked normal quit and a termination request. The operator verified the specific trial process, its child connection and sole dialog, then force-quit that launch. After confirming the app was closed, the operator cleared the matching trial backend and verified that it was disabled. No Keychain reset or change to Terminal preferences was needed.
+
+Deletion removed the server, both auto-delete primary IPs and the empty labeled firewall. All 14 inventory categories were empty on repeated checks. The cleanup timer was retired. The trial took one started hour, about USD 0.058. The updated estimate for 19 started hours across eight trials is USD 1.10 before model charges. No invoice was queried.

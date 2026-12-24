@@ -1,71 +1,76 @@
-# Coding agents on the brain
+# Optional coding with OpenCode and Pi
 
-The brain runs a set of coding agents inside **herdr**
-(github.com/herdrdev/herdr) — a terminal runtime whose server owns real
-terminal panes. Each pane holds a shell or an agent CLI. Clients attach over
-SSH and render the panes; the server keeps running when every client leaves.
+Finish [Goose Desktop setup](setup.md) first. Skip this page for a chat-only brain. Coding runs in a separate account. You use herdr on your Mac and review publications there.
 
-This plane replaced the per-chat container plane on 2026-09-24
-([`docs/adr/0001`](adr/0001-pivot-to-herdr-and-wizard-front-door.md)); the
-runbook is [`docs/setup/70-coding-agents.md`](setup/70-coding-agents.md).
+## Enable coding
 
-## The shape
+Install the [herdr Mac client](https://github.com/herdrdev/herdr/releases/tag/v0.9.1). This procedure assumes MagicDNS resolves `ai-brain`. If your hostname differs, create an SSH alias named `ai-brain` for its tailnet name. Keep SSH agent forwarding off.
 
-- **One server, real panes.** `herdr server` runs under systemd as a dedicated
-  low-privilege user whose home IS the encrypted volume (`/data/herdr`). Real
-  PTYs, no containers. The systemd sandbox makes the service see only
-  `/data/herdr` on the whole machine: `TemporaryFileSystem=/data:ro` turns the
-  rest of the LUKS volume into an empty read-only mount, `BindPaths` binds the
-  home back in writable, and `ProtectHome=true` removes `/home` entirely.
-- **The agent set is chosen at setup time.** The wizard's agent screen (and
-  `deploy-vps.sh --coding-agents`) carries the catalog: OpenCode ★ and Pi ★
-  first-class (official herdr integrations — lifecycle authority), plus
-  Claude Code, Codex and Grok Build in the catalog (session-identity wiring
-  where herdr offers none). Unpicked means nothing written anywhere.
-- **The Mac attaches as a client.** `herdr machine add herdr@<brain>` — the
-  SSH target is the herdr user, because that user owns the 0600 Unix socket.
-  No coding agent installs on the Mac; the repo plans around no phone client.
-- **Billing is the default biller** (Together AI) unless a pick chose Zen or
-  its vendor key; the credential rows are copied pick-aware into
-  `/data/herdr/secrets.env` and asserted exactly by `check-herdr.sh`.
+For both manual and assisted installs, [verify the host and copy the setup files](setup.md#copy-the-setup-files) from the Mac. Stop at the end of that section. The assisted install keeps the chat tools under `/opt/brain-setup` and omits coding tools.
 
-## Why coding-agent work is not in the shared history
+Use the same verified host. Set `BRAIN_SSH_PUB` to the path of the public key for the coding account. On the Mac, run the following commands.
 
-The hub's `sessions.db` is the single chat history, and every Goose surface —
-Desktop, CLI — is a client to the same brain. Coding agents deliberately do
-NOT join it, and the reason is the same as under the old plane:
+```bash
+scp -o ForwardAgent=no -o StrictHostKeyChecking=yes "${BRAIN_SSH_PUB:?Set the public key path}" brainadmin@ai-brain:mac.pub &&
+ssh -t -o ForwardAgent=no -o StrictHostKeyChecking=yes brainadmin@ai-brain \
+  'cd ~/personal-ai-setup && (command -v git || (sudo apt-get update && sudo apt-get install -y git)) && sudo ./scripts/setup-coding.sh ~/mac.pub'
+```
 
-1. **Different lifecycle.** A pane is a working session tied to a git
-   worktree and a task, not a conversation with one memory. It lives and dies
-   with its worktree; the hub's history persists.
-2. **Different credential model.** The herdr user holds billing keys and a
-   scoped git PAT — never the stack secrets (`GOOSE_SERVER__SECRET_KEY`,
-   provider keys) that the hub's environment carries. Sharing one history
-   would mean sharing one trust boundary; the isolation model (herdr.yaml's
-   notes) exists so it never has to.
-3. **Different observability.** `herdr api` (the 0600 socket) and the pane
-   itself are the surfaces for what an agent is doing — blocked, working,
-   done — not the hub's chat log.
+If setup reports a custom SSH policy, stop and review it. On a keyed assisted install, setup adds `herdr` to the private SSH service after the coding service starts. When prompted, run `sudo systemctl restart brain-ssh.service` in the **Hetzner web console**. Restarting SSH can close your remote session. Leave the stock SSH units masked.
 
-## What carries over from the old plane
+The manual install uses Ubuntu's SSH service. Skip the private service restart there. On either install, verify the coding login on the Mac before attaching.
 
-- **Isolation by dedicated user plus namespace.** A pane can run any program
-  and reach the network, and can read only what the herdr user can read: not
-  `/data/secrets.env`, not the life vault, not `/home/agent`, no sudo, and —
-  by the namespace — nothing on `/data` outside `/data/herdr`. `check-herdr.sh`
-  probes all of it live, with positive controls.
-- **The git credential is the allowlist.** The old `repos.json` gate is gone;
-  the fine-grained PAT's scope is the gate (TN7).
-- **Deploy when nothing is mid-turn.** A herdr restart restores layout and
-  resumes agent sessions, but pane processes die on stop.
-- **The disk gate** (75% of the volume, T9) and the clone-vs-worktree hygiene
-  (T10) carry over into `check-herdr.sh`.
+```bash
+ssh -o ForwardAgent=no -o StrictHostKeyChecking=yes herdr@ai-brain 'herdr status server'
+herdr --remote herdr@ai-brain
+```
 
-## What the pivot genuinely lost
+Setup downloads checksum-verified builds of herdr, OpenCode and Pi. It uses a temporary copy of Node.js and npm to install OpenCode’s plugin dependencies before the first launch.
 
-The old manager refused Zen's free-model ids on the wire (a runtime 403). A
-herdr pane is a full CLI with the billing env, and nothing intercepts its
-model choice — the privacy rule lives in
-[`docs/model-routing.md`](model-routing.md) hard rule 1 instead. That is the
-one enforcement the pivot lost, and it is recorded as a blocker in herdr.yaml
-rather than silently accepted.
+Agent files, sessions and checkouts live under `/data/herdr`. Both agents use the brain's Together account. The coding user has no sudo privileges or access to the Goose pairing key. Both agents share the coding user and its files.
+
+Open a pane and run `opencode` or `pi`. Detach with **Ctrl+B**, then **Q**. The same remote command reattaches. Closing the Mac leaves the remote processes running. A brain reboot ends processes, so commit work in progress before updates.
+
+## Try a disposable GitHub project
+
+Use a trusted Mac checkout of a test repository with a `main` branch. Substitute your own owner and repo throughout. For publication, use Git and [GitHub CLI](https://cli.github.com/) on the Mac, signed in to GitHub with `gh auth login` and `gh auth setup-git`. The brain needs no GitHub token.
+
+On the Mac, create a bare repository on the brain and send the base branch. This only transfers the branch and its history to the private brain.
+
+```bash
+ssh herdr@ai-brain 'git init --bare --initial-branch=main ~/repos/OWNER/REPO.git'
+git push herdr@ai-brain:repos/OWNER/REPO.git main
+herdr --remote herdr@ai-brain
+```
+
+In a remote pane, configure your preferred Git author identity if needed. Create a worktree for the change.
+
+```bash
+git --git-dir="$HOME/repos/OWNER/REPO.git" worktree add -b agent/demo "$HOME/worktrees/demo" main
+cd ~/worktrees/demo
+opencode
+```
+
+Ask for a change, tests, a diff and a **local commit**. In another remote pane, use a separate branch and directory for Pi.
+
+```bash
+git --git-dir="$HOME/repos/OWNER/REPO.git" worktree add -b agent/pi-demo "$HOME/worktrees/pi-demo" main
+cd ~/worktrees/pi-demo
+pi
+```
+
+Each agent can modify other projects accessible to the same user. Use only trusted code.
+
+## Review and publish
+
+From the **trusted setup checkout on the Mac**, run the following. It uses the site's default branch as the PR base.
+
+```bash
+./scripts/publish.sh OWNER/REPO agent/demo
+```
+
+For the Pi example, substitute `agent/pi-demo`. Review each commit's patch, the overall change summary and the destination. Type `PUBLISH` only if you approve. The script pushes the exact reviewed commit and opens a pull request. Any other response cancels. Retry the same command after a network failure. No automatic merge or force push occurs.
+
+GitHub receives the branch **and its commit history**. Review every commit for sensitive content, including intermediate changes, before publication. The Mac owns the write credential. Agents never need it in their sessions.
+
+If the connection fails, check `ssh herdr@ai-brain 'herdr status server'` and `sudo systemctl status herdr` as the administrator. Re-running setup restarts herdr, so wait until the agents are idle.

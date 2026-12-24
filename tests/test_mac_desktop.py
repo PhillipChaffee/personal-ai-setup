@@ -1,0 +1,168 @@
+"""Private Desktop pairing against temporary profiles and a local TLS ACP fixture."""
+from contextlib import redirect_stdout
+import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import io
+import json
+from pathlib import Path
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from test_brain_skill import SKILL
+
+
+class Desktop(unittest.TestCase):
+    def setUp(self):
+        src = SKILL / "scripts"
+        self.assertTrue((src / "mac_desktop.py").exists(), "No automatic Desktop pairing or connection check")
+        sys.path.insert(0, str(src))
+        self.addCleanup(sys.path.pop, 0)
+        import mac_desktop
+        self.d = mac_desktop
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.profile = Path(folder.name) / "settings.json"
+        self.profile.write_text('{"theme":"dark","externalGoosed":{"enabled":false,"url":"","secret":""}}')
+        self.key = "b"*64
+        self.ip = "100.65.2.3"
+        self.pin = ":".join(["AA"]*32)
+        self.settings = dict(enabled=True, url="https://100.65.2.3:3284", workingDir="/data/goose",
+                             certFingerprint=self.pin, secret=self.key)
+
+    def test_pair_preserves_unrelated_preferences_and_protects_the_key(self):
+        before = self.profile.read_bytes()
+        self.d.save(self.profile, before, self.settings)
+        self.assertEqual(json.loads(self.profile.read_bytes()), {"theme": "dark", "externalGoosed": self.settings})
+        self.assertEqual(self.profile.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(list(self.profile.parent.iterdir()), [self.profile])
+        with self.assertRaises(SystemExit):
+            self.d.save(self.profile, before, self.settings)
+
+    def test_other_pairings_and_corrupt_profiles_are_preserved(self):
+        for old in [b'not-json', b'[]', b'{"externalGoosed":{"url":"https://existing"}}',
+                    b'{"externalGoosed":{"secret":"existing"}}']:
+            self.profile.write_bytes(old)
+            with self.assertRaises(SystemExit):
+                self.d.save(self.profile, old, self.settings)
+            self.assertEqual(self.profile.read_bytes(), old)
+
+    def test_wrong_key_directory_pin_or_local_fallback_block_verification(self):
+        for change in [dict(enabled=False), dict(url="https://localhost:3284"), dict(workingDir=""),
+                       dict(secret="bad"), dict(certFingerprint="wrong")]:
+            self.profile.write_text(json.dumps({"externalGoosed": self.settings | change}))
+            with self.assertRaises(SystemExit):
+                self.d.verify(self.profile, self.ip, self.pin)
+
+    def test_missing_certificate_stops_before_sending_key(self):
+        with patch("http.client.HTTPSConnection") as client:
+            client.return_value.sock.getpeercert.return_value = None
+            with self.assertRaisesRegex(SystemExit, "certificate"):
+                self.d.authenticate(self.ip, self.pin, self.key)
+            client.return_value.request.assert_not_called()
+
+    def test_unrelated_established_connections_cannot_pass(self):
+        records = "p20\ncGoose Helper\nn100.72.0.2:65512->100.65.2.3:3284\n"
+        app = "/Applications/Goose.app/Contents/Frameworks/Goose Helper.app/Contents/MacOS/Goose Helper"
+        self.assertTrue(self.d.connected(records, self.ip, lambda pid: app))
+        self.assertFalse(self.d.connected(records, self.ip, lambda pid: "/usr/bin/curl"))
+        self.assertFalse(self.d.connected(records, "100.65.2.30", lambda pid: app))
+        self.assertFalse(self.d.connected("", self.ip, lambda pid: app))
+
+    def test_disconnected_or_unrecognized_peer_blocks(self):
+        peer = dict(Online=True, HostName="ai-brain", TailscaleIPs=[self.ip])
+        for state, item in [("Stopped", peer), ("Running", peer | dict(Online=False)),
+                            ("Running", peer | dict(HostName="other")), ("Running", {})]:
+            with self.assertRaises(SystemExit):
+                self.d.require_peer({"BackendState": state, "Peer": {"one": item}}, self.ip)
+        self.d.require_peer({"BackendState": "Running", "Peer": {"one": peer}}, self.ip)
+
+    def test_pinned_tls_before_key_and_authenticated_acp_before_success(self):
+        path = self.profile.parent
+        cert, key = path / "cert", path / "key"
+        subprocess.run(["/usr/bin/openssl","req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:P-256",
+                        "-days","1","-nodes","-subj","/CN=localhost","-keyout",key,"-out",cert],
+                       check=True, capture_output=True)
+        pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).digest().hex(":").upper()
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def handle(self):
+                try:
+                    super().handle()
+                except (BrokenPipeError, ConnectionResetError):
+                    # A pin mismatch closes TLS before sending any HTTP bytes.
+                    if getattr(self, "raw_requestline", None):
+                        raise
+
+            def do_POST(self):
+                data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                requests.append((self.path, data["method"]))
+                self.send_response(200 if self.headers.get("X-Secret-Key") == "b"*64 else 401)
+                self.end_headers()
+                self.wfile.write(self.server.reply)
+
+            def log_message(self, *args):
+                pass
+
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain(cert, key)
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                def check(pin, secret):
+                    self.d.authenticate("127.0.0.1", pin, secret, port=server.server_port)
+                with self.assertRaises(SystemExit):
+                    check(self.pin, self.key)
+                self.assertFalse(requests)
+                server.reply = b'{"status":"ok"}'
+                with self.assertRaises(SystemExit):
+                    check(pin, self.key)
+                result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+                for version, number in [("2.0", 2), ("1.0", 1), ("2.0", True)]:
+                    server.reply = json.dumps(dict(jsonrpc=version, id=number, result=result)).encode()
+                    with self.assertRaises(SystemExit):
+                        check(pin, self.key)
+                server.reply = json.dumps(dict(jsonrpc="2.0", id=1, result=result)).encode()
+                with self.assertRaises(SystemExit):
+                    check(pin, "c"*64)
+                with redirect_stdout(io.StringIO()) as output:
+                    check(pin, self.key)
+                self.assertNotIn(self.key, output.getvalue())
+                self.assertEqual(requests, [("/acp","initialize")]*6)
+            finally:
+                server.shutdown()
+                thread.join(5)
+
+    def test_ssh_mismatch_is_not_a_password_retry(self):
+        failed = subprocess.CompletedProcess([], 1, b"", b"SSH host key mismatch. Stop and check the console.")
+        with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+                patch("getpass.getpass", return_value="dummy"), patch("subprocess.run", return_value=failed):
+            with self.assertRaisesRegex(SystemExit, "host key mismatch"):
+                self.d.private_key(self.ip, "unused")
+
+    def test_saved_settings_alone_are_insufficient(self):
+        self.d.save(self.profile, self.profile.read_bytes(), self.settings)
+        with patch.object(self.d, "authenticate"), patch.object(self.d, "desktop_socket", return_value=False):
+            with self.assertRaises(SystemExit):
+                self.d.verify(self.profile, self.ip, self.pin)
+
+    def test_pairing_uses_only_pinned_ssh_stdin_for_the_password(self):
+        good = subprocess.CompletedProcess([], 0, ("GOOSE_SERVER__SECRET_KEY=" + self.key + "\n").encode(), b"")
+        with redirect_stdout(io.StringIO()) as out, patch("sys.stdin.isatty", return_value=True), \
+                patch("sys.stdout.isatty", return_value=True), patch("getpass.getpass", return_value="synthetic-ubuntu"), \
+                patch("subprocess.run", return_value=good) as remote:
+            self.assertEqual(self.d.private_key(self.ip, "test-pin"), self.key)
+        argv = remote.call_args.args[0]
+        self.assertEqual(Path(argv[2]).name, "mac_ssh.py")
+        self.assertEqual(argv[3:5], [self.ip, "test-pin"])
+        self.assertNotIn("synthetic-ubuntu", repr(argv))
+        self.assertNotIn(self.key, out.getvalue())
+        self.assertEqual(remote.call_args.kwargs["input"], b"synthetic-ubuntu\n")
+        self.assertTrue(remote.call_args.kwargs["capture_output"])
