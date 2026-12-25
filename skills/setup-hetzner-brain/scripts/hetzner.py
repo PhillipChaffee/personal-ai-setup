@@ -80,6 +80,21 @@ def one(items: list[JsonObject], key: str, value: str | int) -> JsonObject:
     return matches[0]
 
 
+def monthly_prices(kind_id: int, location: str) -> tuple[Decimal, Decimal, str]:
+    pricing = hcloud("api", "/pricing")["pricing"]
+
+    def monthly(item: JsonObject) -> Decimal:
+        price = one(item["prices"], "location", location)
+        amount = Decimal(price["price_monthly"]["gross"])
+        check(amount.is_finite() and amount >= 0, "Invalid price.")
+        return amount
+
+    base = monthly(one(pricing["server_types"], "id", kind_id))
+    ipv4 = monthly(one(pricing["primary_ips"], "type", "ipv4"))
+    check(base > 0, "Missing server price.")
+    return base, ipv4, pricing["currency"]
+
+
 def quote(args: argparse.Namespace, profile: bytes) -> str:
     for value in (args.kind, args.location):
         check(re.fullmatch("[a-z][a-z0-9-]{0,40}", value), "Use a catalog name.")
@@ -93,21 +108,11 @@ def quote(args: argparse.Namespace, profile: bytes) -> str:
           and "server" in media
           and re.search(r"ubuntu[-_ ]+24\.04\b", media)
           and not re.search("desktop|arm64|aarch64", media), "Select Ubuntu Server 24.04 amd64.")
-    pricing = hcloud("api", "/pricing")["pricing"]
-
-    def monthly(item: JsonObject) -> Decimal:
-        location = one(item["prices"], "location", args.location)
-        amount = Decimal(location["price_monthly"]["gross"])
-        check(amount.is_finite() and amount >= 0, "Invalid price.")
-        return amount
-
-    base = monthly(one(pricing["server_types"], "id", kind["id"]))
-    ipv4 = monthly(one(pricing["primary_ips"], "type", "ipv4"))
-    check(base > 0, "Missing server price.")
+    base, ipv4, currency = monthly_prices(kind["id"], args.location)
     summary = (f"{NAME} {args.kind} ({kind['cores']} vCPU, {kind['memory']} GB RAM, "
                f"{kind['disk']} GB disk) "
                f"in {args.location}, ISO {args.iso} {iso['name']}, firewall {FIREWALL}, "
-               f"monthly gross server {base} + IPv4 {ipv4} = {base+ipv4:.2f} {pricing['currency']}\n"
+               f"monthly gross server {base} + IPv4 {ipv4} = {base+ipv4:.2f} {currency}\n"
                f"Ubuntu Autoinstall v2 SHA-256 {autoinstall.digest(profile)}")
     trial = os.getenv("BRAIN_RUN")
     if trial:

@@ -26,7 +26,27 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m pip install --quiet mypy==2.3.1
-      - run: mypy --strict --ignore-missing-imports skills/setup-hetzner-brain/scripts
+      - run: mypy --strict --ignore-missing-imports skills/setup-hetzner-brain/scripts scripts/netboot.py installer/ubuntu
+
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd  # v3.1.2
+        with:
+          terraform_version: 1.16.2
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive terraform/hetzner
+      - run: terraform -chdir=terraform/hetzner init -input=false -backend=false -lockfile=readonly
+      - run: terraform -chdir=terraform/hetzner validate
+      - name: Test the mocked apply and unchanged second plan
+        run: |
+          terraform -chdir=terraform/hetzner test -json -verbose > "$RUNNER_TEMP/terraform-test.jsonl"
+          jq -es '[.[] | select(.type == "test_plan" and ."@testrun" == "unchanged")
+            | .test_plan.resource_changes[].change.actions] == [["no-op"], ["no-op"], ["no-op"]]' \
+            "$RUNNER_TEMP/terraform-test.jsonl"
 
   markdownlint:
     runs-on: ubuntu-latest

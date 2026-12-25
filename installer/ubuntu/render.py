@@ -12,7 +12,7 @@ ASSETS = Path(__file__).resolve().parent
 GUEST = "/run/brain-netboot"
 
 
-def asset(name: str, data: bytes, permissions: str) -> dict:
+def asset(name: str, data: bytes, permissions: str) -> dict[str, str]:
     return {"path": f"{GUEST}/{name}", "owner": "root:root", "permissions": permissions,
             "encoding": "gz+b64", "content": base64.b64encode(gzip.compress(data, mtime=0)).decode()}
 

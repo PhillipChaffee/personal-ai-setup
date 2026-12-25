@@ -1,0 +1,489 @@
+"""Plan, apply, inspect or destroy one fresh Terraform-managed Hetzner brain."""
+import argparse
+from decimal import InvalidOperation
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILL = ROOT / "skills/setup-hetzner-brain/scripts"
+MODULE = ROOT / "terraform/hetzner"
+sys.path.insert(0, str(SKILL))
+import autoinstall  # noqa: E402
+import hetzner  # noqa: E402
+import netboot_recovery as recovery  # noqa: E402
+
+Json = dict[str, Any]
+Inventory = dict[str, list[Json]]
+ADDRESSES = {kind: f"hcloud_{kind}.brain" for kind in ("firewall", "ssh_key", "server")}
+MODULE_FILES = ("main.tf", "outputs.tf", ".terraform.lock.hcl")
+require = recovery.require
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def binding(run_id: str) -> str:
+    require(os.getenv("HCLOUD_TOKEN") and not os.getenv("HCLOUD_CONTEXT"),
+            "Select a single project with its HCLOUD_TOKEN.")
+    return hmac.digest(hetzner.project_key(), f"terraform-netboot:{run_id}".encode(), "sha256").hex()
+
+
+def check_project(ledger: Json) -> None:
+    require(ledger["method"] == "terraform-netboot"
+            and hmac.compare_digest(ledger["project_binding"], binding(ledger["run_id"])),
+            "The recorded method or token-bound project differs.")
+
+
+def inventory() -> Inventory:
+    """Use the raw paginated API so IDs, attachments and auto-delete are available."""
+    result: Inventory = {}
+    for kind in (*ADDRESSES, "primary_ip", "volume", "image", "floating_ip", "load_balancer", "network"):
+        entries = []
+        filters = ("&type=snapshot", "&type=backup") if kind == "image" else ("",)
+        for selector in filters:
+            page = 1
+            while True:
+                plural = kind + "s"
+                data = hetzner.hcloud("api", f"/{plural}?per_page=50&page={page}{selector}")
+                entries.extend(data[plural])
+                next_page = data["meta"]["pagination"]["next_page"]
+                if next_page is None:
+                    break
+                require(next_page == page + 1, "Unexpected inventory pagination.")
+                page += 1
+        ids = [item["id"] for item in entries]
+        require(all(type(i) is int and i > 0 for i in ids) and len(ids) == len(set(ids)),
+                "Ambiguous project inventory. Inspect the project.")
+        result[kind] = entries
+    return result
+
+
+def snapshot(live: Inventory) -> dict[str, list[int]]:
+    return {kind: sorted(item["id"] for item in items) for kind, items in live.items()}
+
+
+def check_server(ledger: Json, live: Inventory, vm: Json, firewall: int) -> None:
+    net = vm["public_net"]
+    require(vm["server_type"]["name"] == ledger["server_type"] == "cpx42"
+            and vm["location"]["name"] == ledger["location"] == "hel1"
+            and vm["image"]["name"] == "debian-13" and vm["iso"] is None
+            and vm["volumes"] == [] and vm["private_net"] == [] and vm["backup_window"] is None
+            and vm["load_balancers"] == [] and vm["placement_group"] is None
+            and not vm["rescue_enabled"] and net["floating_ips"] == []
+            and net["firewalls"] == [{"id": firewall, "status": "applied"}],
+            "Unexpected server shape, boot image, attachments, backups or firewall.")
+    assigned = [item for item in live["primary_ip"] if item["assignee_id"] == vm["id"]]
+    require(len(assigned) == 2, "Expected exactly two assigned primary IPs.")
+    for family in ("ipv4", "ipv6"):
+        address = net[family]
+        item = hetzner.one(assigned, "type", family)
+        require(item["assignee_type"] == "server" and item["auto_delete"] is True
+                and item["id"] == address["id"] == ledger.get(family + "_id", item["id"])
+                and item["id"] not in ledger["initial_inventory"].get("primary_ip", []),
+                "Primary IP identity, ownership or auto-delete differs.")
+        if family == "ipv4":
+            ip = str(ipaddress.IPv4Address(address["ip"]))
+            require(ip == str(ipaddress.IPv4Address(item["ip"])), "IPv4 address differs.")
+            field = "ipv4"
+        else:
+            subnet = ipaddress.IPv6Network(address["ip"])
+            primary = item["ip"]
+            primary_subnet = ipaddress.IPv6Network(primary if "/" in primary else f"{primary}/64")
+            require(subnet.prefixlen == 64 and subnet == primary_subnet, "IPv6 network differs.")
+            ip, field = str(subnet), "ipv6_network"
+        if field in ledger:
+            recorded = (str(ipaddress.IPv4Address(ledger[field])) if family == "ipv4"
+                        else str(ipaddress.IPv6Network(ledger[field])))
+            require(recorded == ip, "Recorded IP address changed.")
+        ledger[field] = ip
+        ledger[family + "_id"] = item["id"]
+
+
+def reconcile(ledger: Json, live: Inventory, state: dict[str, int]) -> dict[str, int]:
+    """Cross-check state, independent live IDs and ledger before proposing imports."""
+    require(set(state) <= set(ADDRESSES.values()), "Foreign resources in the run state.")
+    retiring = ledger.get("write_pending") == "destroy" or ledger["stage"] == "destroyed"
+    missing: dict[str, int] = {}
+    owned: dict[str, Json] = {}
+    for kind, address in ADDRESSES.items():
+        field = f"{kind}_id"
+        saved, tracked = ledger.get(field), state.get(address)
+        require(not (saved and tracked and saved != tracked), "State and ledger IDs differ.")
+        require(not tracked or saved or ledger.get("write_pending") == "apply",
+                "Unexpected state IDs outside the journaled apply.")
+        number = saved or tracked
+        candidates = [item for item in live[kind]
+                      if item["id"] == number or "brain-run" in item["labels"]
+                      or hetzner.LABEL in item["labels"] or item["name"] in
+                      (f"brain-{ledger['run_id']}", hetzner.NAME, hetzner.FIREWALL)
+                      or (kind == "ssh_key" and item["public_key"].split()[:2] ==
+                          ledger["owner_ssh_public_key"].split())]
+        if kind == "firewall" and not ledger.get("server_id"):
+            require(not any(entry["type"] == "label_selector" for item in live[kind] for entry in item["applied_to"]),
+                    "A project firewall selects servers by label. Use a dedicated project to ensure private ingress at creation.")
+        if not candidates:
+            require(not number or retiring, f"Recorded {kind} missing. Inspect the run.")
+            continue
+        if kind == "ssh_key" and any(obj["id"] in ledger["initial_inventory"].get(kind, [])
+                                     and obj["public_key"].split()[:2] == ledger["owner_ssh_public_key"].split()
+                                     for obj in candidates):
+            raise SystemExit("The project already contains that SSH key. Supply a fresh owner-controlled "
+                             "Ed25519 public key for this run or select a fresh project.")
+        require(len(candidates) == 1 and type(number) is int and candidates[0]["id"] == number
+                and number not in ledger["initial_inventory"].get(kind, []),
+                f"Candidate {kind} IDs {[obj['id'] for obj in candidates]}. A saved ID is required for ownership.")
+        obj = candidates[0]
+        require(obj["name"] == f"brain-{ledger['run_id']}" and obj["labels"].get("brain-run") == ledger["run_id"],
+                f"Live {kind} identity differs.")
+        owned[kind] = obj
+        ledger[field] = number
+        if not tracked:
+            missing[address] = int(obj["id"])
+
+    vm = owned.get("server")
+    if "firewall" in owned:
+        fw = owned["firewall"]
+        attached = [(entry["type"], (entry.get("server") or {}).get("id")) for entry in fw["applied_to"]]
+        require(fw["rules"] == [] and attached == ([("server", vm["id"])] if vm else []),
+                "Firewall rules or attachments differ.")
+    if "ssh_key" in owned:
+        require(owned["ssh_key"]["public_key"].split()[:2] == ledger["owner_ssh_public_key"].split(),
+                "SSH public key differs.")
+    if vm:
+        require("firewall" in owned and "ssh_key" in owned, "Missing run firewall or SSH key.")
+        check_server(ledger, live, vm, owned["firewall"]["id"])
+
+    current = snapshot(live)
+    for kind, ids in current.items():
+        allowed = {owned[kind]["id"]} if kind in owned else set()
+        if kind == "primary_ip":
+            allowed = {ledger.get("ipv4_id"), ledger.get("ipv6_id")}
+        require(sorted(set(ids) - allowed) == ledger["initial_inventory"].get(kind, []),
+                f"Project {kind} inventory changed outside this run. Inspect the IDs.")
+    ledger["live_ids"] = {ADDRESSES[kind]: obj["id"] for kind, obj in owned.items()}
+
+    if vm and not retiring and not missing:
+        if ledger["stage"] in ("prepared", "planned"):
+            ledger["stage"] = "created"
+        ledger["write_pending"] = None
+    elif owned and not retiring and not missing and ledger.get("write_pending") == "apply":
+        started = ledger.get("started_creates")
+        if started and set(started) <= set(state):
+            ledger.update(stage="partial", write_pending=None)
+    if retiring and not state and current == ledger["initial_inventory"]:
+        ledger.update(stage="destroyed", write_pending=None)
+    return missing
+
+
+def record_create_events(run: Path, ledger: Json, output: bytes, returncode: int) -> None:
+    """Record positive Terraform IDs and whether a normally exited apply started other creates."""
+    if returncode not in (0, 1):
+        return
+    events = [json.loads(line) for line in output.splitlines()]
+    if not events or events[0].get("type") != "version" or events[0].get("terraform") != "1.16.2":
+        return
+    if returncode and not any(e.get("diagnostic", {}).get("severity") == "error" for e in events):
+        return
+    kind_by_address = {addr: kind for kind, addr in ADDRESSES.items()}
+    started: set[str] = set()
+    for event in events:
+        if not event["type"].startswith("apply_"):
+            continue
+        hook = event["hook"]
+        addr = hook["resource"]["addr"]
+        require(addr in kind_by_address and hook["action"] == "create", "Unexpected Terraform apply event.")
+        if event["type"] == "apply_start":
+            started.add(addr)
+        require(addr in started, "Incomplete Terraform event stream.")
+        if event["type"] == "apply_complete" and hook.get("id_key") == "id":
+            number = int(hook["id_value"])
+            field = kind_by_address[addr] + "_id"
+            require(number > 0 and ledger.get(field, number) == number, "Terraform reported a different ID.")
+            ledger[field] = number
+    ledger["started_creates"] = sorted(started)
+    recovery.write_ledger(run, ledger)
+
+
+def tf(run: Path, *args: str, journal: Json | None = None) -> str:
+    # Never inherit workspace, CLI arguments, provider endpoint or credentials selectors.
+    env = {key: os.environ[key] for key in ("PATH", "HCLOUD_TOKEN", "HTTPS_PROXY", "HTTP_PROXY",
+           "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR")
+           if key in os.environ}
+    env.update(HOME=str(run), TF_CLI_CONFIG_FILE=os.devnull, TF_INPUT="0", CHECKPOINT_DISABLE="1",
+               TF_DATA_DIR=str(run / "tf-data"), TF_IN_AUTOMATION="1")
+    result = subprocess.run(["terraform", f"-chdir={run / 'terraform'}", *args],
+                            env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
+    if journal is not None:
+        record_create_events(run, journal, result.stdout, result.returncode)
+    if result.returncode:
+        # Keep stderr and the public seed out of terminal transcripts.
+        raise SystemExit(f"Terraform {args[0]} failed. Check the private run and use status before retrying.")
+    return result.stdout.decode()
+
+
+def state_ids(run: Path) -> dict[str, int]:
+    state = json.loads(tf(run, "show", "-json"))
+    module = state.get("values", {}).get("root_module", {})
+    require(not module.get("child_modules"), "Foreign child module in the run state.")
+    ids: dict[str, int] = {}
+    for item in module.get("resources", []):
+        addr = item["address"]
+        require(addr in ADDRESSES.values() and addr not in ids and item["mode"] == "managed",
+                "Foreign or duplicate Terraform state resource.")
+        number = int(item["values"]["id"])
+        require(number > 0, "Invalid state ID.")
+        ids[addr] = number
+    return ids
+
+
+def review_changes(changes: list[Json], ids: dict[str, int], destroy: bool) -> list[str]:
+    reviewed: dict[str, str] = {}
+    for item in changes:
+        addr, change = item["address"], item["change"]
+        require(addr in ADDRESSES.values() and addr not in reviewed and not item.get("previous_address")
+                and not item.get("deposed") and not change.get("importing"), "Unexpected plan resource.")
+        actions = change["actions"]
+        before = change["before"]
+        if addr in ids:
+            require(before and int(before["id"]) == ids[addr] and
+                    actions == (["delete"] if destroy else ["no-op"]), "Unapproved existing resource change.")
+        else:
+            require(not destroy and before is None and actions == ["create"], "Unapproved resource action.")
+        reviewed[addr] = actions[0]
+    require(set(reviewed) == (set(ids) if destroy else set(ADDRESSES.values())),
+            "Plan omits a resource or contains an unexpected action.")
+    return [f"{addr} {action}" + (f" ID {ids[addr]}" if addr in ids else "")
+            for addr, action in sorted(reviewed.items())]
+
+
+def price(ledger: Json) -> str:
+    kind = hetzner.hcloud("server-type", "describe", ledger["server_type"])
+    location = hetzner.one(kind["locations"], "name", ledger["location"])
+    require(kind["name"] == "cpx42" and kind["architecture"] == "x86"
+            and location["available"] is True, "Approved shape is unavailable.")
+    base, ipv4, currency = hetzner.monthly_prices(kind["id"], ledger["location"])
+    return (f"{kind['cores']} vCPU, {kind['memory']} GB RAM, {kind['disk']} GB disk. "
+            f"Monthly gross server {base} + IPv4 {ipv4} = {base+ipv4:.2f} {currency}. "
+            "Powered-off servers incur charges. Excess traffic is billed separately.")
+
+
+def prepare(run: Path, args: argparse.Namespace) -> Json:
+    require(args.project and args.ssh_public_key and args.identity and args.recipient,
+            "First plan needs --project, --ssh-public-key, --identity and --recipient. See plan --help.")
+    require(re.fullmatch(r"[\w .-]{1,80}", args.project), "Choose a short printable project label.")
+    run_id = args.run_id or secrets.token_hex(12)
+    require(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?", run_id), "Invalid run ID.")
+    identity = args.identity.absolute()
+    scope = binding(run_id)
+    recovery.preflight(identity, args.recipient)
+    os.environ["BRAIN_SSH_PUB"] = str(args.ssh_public_key.absolute())
+    public = autoinstall.public_key()
+    require(public, "Supply the owner's public Ed25519 key.")
+    # Render with the same verified release used by the optical installer.
+    with tempfile.TemporaryDirectory(dir=run) as tmp:
+        profile = Path(tmp) / "base-profile"
+        profile.write_bytes(autoinstall.release()["user-data"])
+        subprocess.run([sys.executable, str(ROOT / "installer/ubuntu/render.py"), "--base-profile", str(profile),
+                        "--run-id", run_id, "--recipient", args.recipient, "--out", tmp],
+                       check=True, timeout=30, stdin=subprocess.DEVNULL, env={"PATH": os.environ["PATH"]})
+        seed = (Path(tmp) / "user-data").read_bytes()
+    require(0 < len(seed) <= 32768, "Rendered user data exceeds the byte limit.")
+    live = inventory()
+    ledger = dict(module_sha256={name: digest((MODULE / name).read_bytes()) for name in MODULE_FILES},
+                  method="terraform-netboot", project=args.project, project_binding=scope, run_id=run_id,
+                  stage="prepared", write_pending=None, initial_inventory=snapshot(live),
+                  recipient=args.recipient, identity_file=str(identity), server_type="cpx42", location="hel1",
+                  owner_ssh_public_key=public, seed_sha256=digest(seed))
+    reconcile(ledger, live, {})
+    variables = {key: ledger[key] for key in ("run_id", "server_type", "location", "owner_ssh_public_key")}
+    variables["user_data"] = seed.decode()
+    payload = json.dumps(variables).encode()
+    ledger["inputs_sha256"] = digest(payload)
+    (run / "inputs.json").write_bytes(payload)
+    recovery.write_ledger(run, ledger)
+    return ledger
+
+
+def setup_module(run: Path, ledger: Json) -> None:
+    workspace = run / "terraform"
+    require(not workspace.is_symlink() and not (run / "tf-data").is_symlink(),
+            "Choose the original private Terraform workspace.")
+    workspace.mkdir(exist_ok=True)
+    for path in workspace.iterdir():
+        require(path.is_file() and not path.is_symlink() and
+                (path.name in MODULE_FILES or path.name in ("terraform.tfstate", "terraform.tfstate.backup")),
+                "Unexpected file or state lock in the Terraform workspace.")
+    for name in MODULE_FILES:
+        local, source = workspace / name, MODULE / name
+        require(digest(source.read_bytes()) == ledger["module_sha256"][name],
+                "Select the Terraform module revision recorded for this run.")
+        if local.exists():
+            require(local.read_bytes() == source.read_bytes(), "Use the reviewed runtime revision for this run.")
+        else:
+            shutil.copyfile(source, local)
+    require(digest(recovery.private_read(run / "inputs.json", 100000)) == ledger["inputs_sha256"],
+            "The recorded immutable Terraform inputs changed.")
+    if not (run / "tf-data/providers").is_dir():
+        tf(run, "init", "-input=false", "-lockfile=readonly", "-no-color")
+
+
+def inspect_run(run: Path, ledger: Json, allow_import: bool) -> dict[str, int]:
+    live = inventory()
+    ids = state_ids(run)
+    missing = reconcile(ledger, live, ids)
+    if missing:
+        require(allow_import, "State recovery needed. Run status, then review a new plan.")
+        ledger.pop("review", None)
+        recovery.write_ledger(run, ledger)
+        for addr, number in missing.items():
+            tf(run, "import", "-input=false", "-lock-timeout=10s", f"-var-file={run / 'inputs.json'}",
+               addr, str(number))
+        ids = state_ids(run)
+        require(not reconcile(ledger, inventory(), ids), "Import incomplete. Inspect the run.")
+    recovery.write_ledger(run, ledger)
+    return ids
+
+
+def review(run: Path, ledger: Json, ids: dict[str, int], destroy: bool) -> Json:
+    plan = run / "review.tfplan"
+    data = json.loads(tf(run, "show", "-json", str(plan)))
+    require(data.get("complete") is True and not data.get("errored") and not data.get("deferred_changes"),
+            "Incomplete saved plan. Inspect the run.")
+    variables = {name: item["value"] for name, item in data["variables"].items()}
+    require(variables == json.loads(recovery.private_read(run / "inputs.json", 100000)),
+            "The saved plan uses different run inputs.")
+    # A destroy retry can refresh already deleted resources out of state. Require exactly
+    # the IDs that still exist now, including when rechecking a previously saved plan.
+    if destroy:
+        ids = ledger["live_ids"]
+    lines = review_changes(data["resource_changes"] if "resource_changes" in data else [], ids, destroy)
+    amount = price(ledger) if not destroy and ADDRESSES["server"] not in ids else ""
+    header = (f"{'Destroy' if destroy else 'Apply'} project {ledger['project']} "
+              f"(token binding {ledger['project_binding'][:12]}), run {ledger['run_id']}, "
+              f"debian-13 on {ledger['server_type']} in {ledger['location']}, "
+              f"seed SHA-256 {ledger['seed_sha256']}")
+    summary = [header, *lines]
+    if amount:
+        summary.append(amount)
+    if destroy and ledger.get("server_id"):
+        summary.append(f"Auto-delete primary IP IDs {ledger.get('ipv4_id')}, {ledger.get('ipv6_id')}.")
+    fingerprint = digest(plan.read_bytes())
+    consent = hmac.digest(hetzner.project_key(), json.dumps([fingerprint, summary]).encode(), "sha256").hex()[:20]
+    return {"action": "destroy" if destroy else "apply", "code": consent,
+            "plan_sha256": fingerprint, "summary": summary}
+
+
+def operate(action: str, args: argparse.Namespace, run: Path, ledger: Json) -> None:
+    check_project(ledger)
+    setup_module(run, ledger)
+    selecting = action == "plan" or (action == "destroy" and not args.approve)
+    ids = inspect_run(run, ledger, selecting or action == "status")
+    if action == "status":
+        print(json.dumps({key: ledger.get(key) for key in ("project", "run_id", "stage", "write_pending",
+              "server_id", "firewall_id", "ssh_key_id", "ipv4_id", "ipv6_id", "ipv4", "ipv6_network")}, indent=2))
+        return
+    require(ledger["stage"] != "destroyed", "This run was retired. Select a fresh run.")
+    destroy = action == "destroy"
+    require(ledger["stage"] != "partial" or destroy, "Retire the verified partial deployment with a reviewed destroy plan.")
+    pending = ledger.get("write_pending")
+    require(not pending or (pending == "destroy" and destroy),
+            "A cloud write is unresolved. Use status to verify IDs before another operation.")
+    if not destroy and ADDRESSES["server"] not in ids:
+        recovery.preflight(Path(ledger["identity_file"]), ledger["recipient"])
+    if destroy:
+        require(ids, "No verified deployment to retire.")
+    plan = run / "review.tfplan"
+    if selecting:
+        ledger.pop("review", None)
+        recovery.write_ledger(run, ledger)
+        flags = ["-destroy"] if destroy else []
+        tf(run, "plan", "-input=false", "-lock-timeout=10s", *flags,
+           f"-var-file={run / 'inputs.json'}", f"-out={plan}")
+        saved = review(run, ledger, ids, destroy)
+        ledger["review"] = saved
+        if ledger["stage"] == "prepared":
+            ledger["stage"] = "planned"
+        recovery.write_ledger(run, ledger)
+        print(*saved["summary"], f"Approval code {saved['code']}", sep="\n")
+        return
+    saved = ledger.get("review") or {}
+    require(saved.get("action") == action and args.approve and hmac.compare_digest(saved["code"], args.approve),
+            "Select the saved plan and obtain its explicit approval.")
+    require(review(run, ledger, ids, destroy) == saved, "Plan or price changed. Review a new plan.")
+    if not destroy and set(ids) == set(ADDRESSES.values()):
+        ledger.pop("review")
+        recovery.write_ledger(run, ledger)
+        print(f"No changes to run {ledger['run_id']}.")
+        return
+    ledger.update(write_pending=action)
+    ledger["approved_" + action] = saved
+    ledger.pop("review")
+    ledger.pop("started_creates", None)
+    recovery.write_ledger(run, ledger)
+    tf(run, "apply", "-json", "-input=false", "-lock-timeout=10s", str(plan),
+       journal=None if destroy else ledger)
+    inspect_run(run, ledger, allow_import=False)
+    require(not ledger.get("write_pending"), "Write outcome uncertain. Run status to reconcile.")
+    print(f"Run {ledger['run_id']} stage {ledger['stage']}. Server ID {ledger.get('server_id')}.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Use an explicit HCLOUD_TOKEN. "
+        "Choose a persistent private RUN_DIR outside Git. Review one saved plan before authorizing its code.")
+    commands = parser.add_subparsers(dest="action", required=True)
+    for action in ("plan", "apply", "status", "destroy"):
+        cmd = commands.add_parser(action)
+        cmd.add_argument("run_dir", type=Path)
+        if action in ("apply", "destroy"):
+            cmd.add_argument("--approve", required=action == "apply",
+                             help="code of the reviewed purchase or destruction plan; obtain owner consent first")
+        if action == "plan":
+            cmd.add_argument("--project", help="human display name of the project selected by HCLOUD_TOKEN")
+            cmd.add_argument("--run-id", help="optional unique run ID for the first plan")
+            cmd.add_argument("--ssh-public-key", type=Path, help="owner-supplied Ed25519 .pub file for first plan")
+            cmd.add_argument("--identity", type=Path, help="owner's local age identity for first plan")
+            cmd.add_argument("--recipient", help="matching public age recipient for first plan")
+    args = parser.parse_args()
+    os.umask(0o077)
+    run = args.run_dir.absolute()
+    resolved = run.resolve()
+    require(not any((parent / ".git").exists() for parent in (resolved, *resolved.parents)),
+            "Keep the run directory outside Git.")
+    if args.action == "plan":
+        run.mkdir(parents=True, exist_ok=True, mode=0o700)
+    status = run.lstat()
+    require(stat.S_ISDIR(status.st_mode) and status.st_uid == os.getuid() and stat.S_IMODE(status.st_mode) == 0o700,
+            "Choose an owner-private mode-0700 run directory.")
+    run = resolved
+
+    with recovery.exclusive(run / "run.lock"):
+        if (run / "ledger.json").exists():
+            ledger = recovery.load_ledger(run)
+            if args.action == "plan":
+                require(not any((args.project, args.run_id, args.ssh_public_key, args.identity, args.recipient)),
+                        "The run is already prepared. Resume with plan RUN_DIR.")
+        else:
+            require(args.action == "plan" and set(p.name for p in run.iterdir()) == {"run.lock"},
+                    "Select an empty private directory for the first plan.")
+            ledger = prepare(run, args)
+        operate(args.action, args, run, ledger)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, InvalidOperation, KeyError, TypeError, subprocess.SubprocessError):
+        sys.exit("Could not verify the run. Inspect the private state and project inventory before retrying.")
