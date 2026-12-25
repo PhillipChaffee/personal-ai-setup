@@ -107,6 +107,8 @@ def provider(case, run, server, seed, media, archive, directory, release):
         "/fixture/setup": (HERE / "setup.sh").read_bytes(),
         "/fixture/observer": (HERE / "observe.py").read_bytes(),
     }
+    for module in ("installed.py", "scan.py", "restart.py"):
+        docs["/fixture/" + module] = (HERE / module).read_bytes()
     for field in ("instance-id", "hostname", "public-ipv4"):
         docs[prefix + "metadata/" + field] = metadata[field].encode()
     (directory / "metadata.json").write_bytes(docs[prefix + "metadata"])

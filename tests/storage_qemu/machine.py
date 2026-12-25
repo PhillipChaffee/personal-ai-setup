@@ -1,6 +1,6 @@
 """A single disposable x86 machine with private local QMP, RFB and test ports."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from functools import lru_cache
 import gzip
 import json
@@ -32,6 +32,9 @@ def require(ok, message):
 class Machine:
     def __init__(self, run_id, server_id, serial, disk, stage, extra=None):
         self.run_id, self.serial, self.disk = run_id, serial, disk
+        self.stage = stage
+        self.clients = ExitStack()
+        self.shutdown_events = []
         self.paths = tempfile.TemporaryDirectory(prefix="brain-qemu-", dir="/dev/shm")
         self.directory = Path(self.paths.name)
         self.observation = disk.parent / (stage + "-observations.txt")
@@ -73,6 +76,7 @@ class Machine:
             "-serial",
             "file:" + str(self.observation),
             "-no-reboot",
+            "-S",
         ]
         if extra:
             guest += [
@@ -81,7 +85,7 @@ class Machine:
                 "-device",
                 "virtio-blk-pci,drive=extra,serial=QA-OTHER-DISK",
             ]
-        if stage.startswith("cold"):
+        if stage != "debian":
             guest += [
                 "-device",
                 "virtio-serial-pci",
@@ -93,7 +97,19 @@ class Machine:
         self.guest = subprocess.Popen(guest, stdin=subprocess.DEVNULL)
 
     def __enter__(self):
-        return self
+        try:
+            wait(lambda: self.alive() and self.monitor.exists(), "QMP did not start", 30)
+            sock = self.clients.enter_context(socket.socket(socket.AF_UNIX))
+            sock.settimeout(10)
+            sock.connect(str(self.monitor))
+            self.stream = self.clients.enter_context(sock.makefile("rwb", buffering=0))
+            require("QMP" in json.loads(self.stream.readline()), "Unexpected QMP greeting")
+            self.query("qmp_capabilities")
+            self.query("cont")
+            return self
+        except BaseException:
+            self.__exit__()
+            raise
 
     def __exit__(self, *exc):
         if self.guest.poll() is None:
@@ -103,6 +119,7 @@ class Machine:
             except subprocess.TimeoutExpired:
                 self.guest.kill()
                 self.guest.wait()
+        self.clients.close()
         self.paths.cleanup()
 
     def alive(self):
@@ -110,22 +127,41 @@ class Machine:
         return True
 
     def poweroff(self, seconds):
-        wait(lambda: self.guest.poll() is not None, "Guest did not shut down", seconds)
+        def stopped():
+            if self.stage == "live" and self.observation.exists():
+                require(
+                    "QA installation failed" not in self.observation.read_text(),
+                    "Installation failed; see fixed diagnostics in " + str(self.observation),
+                )
+            return self.guest.poll() is not None
+
+        wait(stopped, "Guest did not shut down", seconds)
         require(self.guest.returncode == 0, "QEMU exited unsuccessfully")
 
+        for line in self.stream:
+            self.record(json.loads(line))
+        expected = "guest-reset" if self.stage == "debian" else "guest-shutdown"
+        report = self.disk.parent / (self.stage + "-power.json")
+        report.write_text(json.dumps(self.shutdown_events) + "\n")
+        require(
+            self.shutdown_events == [{"reason": expected, "guest": True}], "Unexpected guest shutdown reason"
+        )
+
+    def record(self, message):
+        if message.get("event") == "SHUTDOWN":
+            data = message["data"]
+            self.shutdown_events.append({"reason": data.get("reason"), "guest": data.get("guest")})
+
     def query(self, name, **args):
-        with socket.socket(socket.AF_UNIX) as sock:
-            sock.settimeout(10)
-            sock.connect(str(self.monitor))
-            with sock.makefile("rwb", buffering=0) as stream:
-                require("QMP" in json.loads(stream.readline()), "Unexpected QMP greeting")
-                for cmd, arguments in [("qmp_capabilities", {}), (name, args)]:
-                    stream.write(json.dumps(dict(execute=cmd, arguments=arguments)).encode() + b"\n")
-                    response = json.loads(stream.readline())
-                    while "event" in response:
-                        response = json.loads(stream.readline())
-                    require("return" in response, "QMP failed: " + cmd)
-                return response["return"]
+        self.stream.write(json.dumps(dict(execute=name, arguments=args)).encode() + b"\n")
+        for line in self.stream:
+            response = json.loads(line)
+            if "event" in response:
+                self.record(response)
+                continue
+            require("return" in response, "QMP failed: " + name)
+            return response["return"]
+        raise RuntimeError("QMP disconnected before command completed")
 
     def verify(self, size):
         disks = [b["inserted"] for b in self.query("query-block") if b.get("inserted")]

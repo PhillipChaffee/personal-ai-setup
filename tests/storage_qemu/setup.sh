@@ -13,6 +13,14 @@ case "${ID:-}" in
     ubuntu)
         grep -qw 'boot=casper' /proc/cmdline || exit 0
         curl -qfsS --noproxy '*' http://169.254.169.254/fixture/observer -o observer.py
+        if [ "$1" = same-live-restart ]; then
+            curl -qfsS --noproxy '*' http://169.254.169.254/fixture/restart.py -o restart.py
+        fi
+        if [ "$1" = stale-receipt ]; then
+            for module in installed.py scan.py; do
+                curl -qfsS --noproxy '*' "http://169.254.169.254/fixture/$module" -o "$module"
+            done
+        fi
         systemd-run --no-block -p DefaultDependencies=no --unit=brain-qa-observe python3 /run/brain-qa/observer.py "$1"
         hosts='169.254.169.254 archive.ubuntu.com security.ubuntu.com'
         ;;

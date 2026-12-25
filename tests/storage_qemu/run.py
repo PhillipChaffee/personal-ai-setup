@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 
-from disk import command, inspect, offline, partial, second_disk
+from disk import command, inspect, offline, partial, raw_image, second_disk
 from machine import Machine, fonts, require, wait
 from provider import provider
 from observe import REASONS
@@ -109,8 +109,12 @@ def recovery(vm, directory, owner_run, ledger, stale):
     def offered():
         vm.alive()
         require(
-            not vm.observation.exists() or "QA early command failed" not in vm.observation.read_text(),
-            "Production early command failed before an unlockable installation",
+            not vm.observation.exists()
+            or not any(
+                token in vm.observation.read_text()
+                for token in ("QA early command failed", "QA installation failed")
+            ),
+            "Production install failed before recovery; see fixed diagnostics in " + str(vm.observation),
         )
         try:
             with vm.console() as console:
@@ -202,6 +206,26 @@ def cold_boot(vm, payload, binding):
     return result
 
 
+def scan_rejected(vm, values):
+    vm.verify(SIZE)
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(20)
+        sock.connect(str(vm.qa))
+        with sock.makefile("rb") as stream:
+            sock.sendall(b"SCAN\n")
+            require(stream.readline(16) == b"READY\n", "Live evidence channel unavailable")
+            sock.sendall(json.dumps(values).encode() + b"\n")
+            deadline = time.monotonic() + 620
+            while not select.select([sock], [], [], 2)[0] and time.monotonic() < deadline:
+                vm.alive()
+            report = json.loads(stream.readline(256))
+            require(
+                set(report) == {"files", "journal"} and report["files"] > 0 and report["journal"] is True,
+                "Rejected guest canary scan did not pass",
+            )
+            return report
+
+
 def public_artifacts(directory, finder, external=None):
     paths = [
         directory / "seed/user-data",
@@ -221,7 +245,7 @@ def public_artifacts(directory, finder, external=None):
 
 def main():
     case, media, results = sys.argv[1:]
-    require(case in {"encrypted-root", *REASONS}, "Unknown storage case")
+    require(case in {"encrypted-root", "same-live-restart", *REASONS}, "Unknown storage case")
     require(
         sys.platform == "linux"
         and {
@@ -283,9 +307,30 @@ def main():
         before = inspect(target, run, True)
         old_receipt = previous_receipt(ledger) if case == "stale-receipt" else None
         with Machine(run, server, serial, target, "live", extra) as vm:
-            if case in ("encrypted-root", "stale-receipt"):
+            if case in ("encrypted-root", "stale-receipt", "same-live-restart"):
                 payload = recovery(vm, directory, owner_run, ledger, old_receipt)
-            if case in REASONS:
+            if case == "same-live-restart":
+
+                def restarted():
+                    vm.alive()
+                    if vm.observation.exists():
+                        return next(
+                            (
+                                json.loads(line.removeprefix("QA restart "))
+                                for line in vm.observation.read_text().splitlines()
+                                if line.startswith("QA restart ")
+                            ),
+                            None,
+                        )
+                    return None
+
+                restart_report = wait(restarted, "Restart did not reach the production stop guard", 2400)
+                require(
+                    restart_report["first"] != restart_report["second"]
+                    and restart_report["before"] == restart_report["after"],
+                    "Fresh process or disk proof missing",
+                )
+            elif case in REASONS:
                 marker = "QA rejected: " + REASONS[case]
                 wait(
                     lambda: (
@@ -296,13 +341,30 @@ def main():
                     "Missing exact rejection: " + REASONS[case],
                     3600,
                 )
+                if old_receipt:
+                    live_scan = scan_rejected(vm, payload | {"old_receipt": old_receipt})
             else:
                 vm.poweroff(7200)
+        if case == "same-live-restart":
+            with raw_image(target) as raw, raw.open("rb") as image:
+                digest = hashlib.sha256()
+                while data := image.read(4 * 1024 * 1024):
+                    digest.update(data)
+            require(
+                digest.hexdigest() == restart_report["after"], "Stopped target differs from rejected restart"
+            )
+            (directory / "case-evidence.json").write_text(json.dumps(restart_report, indent=2) + "\n")
+            print(
+                case,
+                "PASS: fresh Subiquity invocation rejected the consumed approval and the stopped disk matched.",
+            )
+            return
         if case in REASONS:
             after = inspect(target, run, False)
             require(after == before, "Rejected disk sentinel or partition table changed")
             report = dict(run_id=run, reason=REASONS[case], before=before, after=after)
             if old_receipt:
+                report["live_scan"] = live_scan
                 report["public_artifacts"] = public_artifacts(
                     directory, Finder(payload | {"old_receipt": old_receipt})
                 )

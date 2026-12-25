@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
+import signal
 import stat
 import subprocess
 import tempfile
@@ -30,6 +32,7 @@ def verify_tree(root, finder, initramfs=False):
     def raise_error(error):
         raise error
 
+    count = 0
     for parent, dirs, files in os.walk(root, onerror=raise_error):
         for name in dirs + files:
             path = Path(parent, name)
@@ -44,6 +47,7 @@ def verify_tree(root, finder, initramfs=False):
                 and "/cryptroot/keyfiles/" not in str(path)
                 and "/etc/cryptsetup-keys.d/" not in str(path)
             )
+            count += 1
             if initramfs and name == "crypttab":
                 checked_crypttab(path)
             if path == Path("/etc/shadow"):
@@ -67,11 +71,52 @@ def verify_tree(root, finder, initramfs=False):
                 decoder = {".gz": "gzip", ".xz": "xz", ".bz2": "bzip2", ".zst": "zstd"}[path.suffix]
                 verify_command(finder, decoder, "-dc", "--", path)
 
+    return count
+
 
 def verify_command(finder, *cmd):
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
         finder.stream(process.stdout)
         check(process.wait() == 0)
+
+
+def rejected():
+    """Read only fixed live evidence from an unswapped guest; no values enter command arguments."""
+    from scan import Finder
+
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    check(len(Path("/proc/swaps").read_text().splitlines()) == 1)
+    check(output("findmnt", "-nro", "FSTYPE", "-T", "/run").strip() == b"tmpfs")
+    with open("/dev/virtio-ports/brain.qa", "r+b", buffering=0) as port:
+        check(port.readline(16) == b"SCAN\n")
+        port.write(b"READY\n")
+        signal.alarm(600)
+        try:
+            values = json.loads(port.readline(2048))
+            check(set(values) == {"admin_password", "luks_password", "receipt", "old_receipt"})
+            finder = Finder(values)
+            check(Path("/var/log/installer").is_dir() and Path("/var/lib/cloud").is_dir())
+            count = sum(
+                verify_tree(root, finder)
+                for root in ("/var/log", "/etc/cloud", "/var/lib/cloud", "/run/cloud-init", "/var/crash")
+                if Path(root).is_dir()
+            )
+            verify_command(finder, "journalctl", "-b", "--no-pager", "--all", "-o", "export")
+            for crash in Path("/var/crash").glob("*.crash"):
+                with tempfile.TemporaryDirectory(dir="/run") as temp:
+                    output("mount", "-t", "tmpfs", "-o", "size=512M,noswap,mode=0700", "tmpfs", temp)
+                    try:
+                        unpacked = Path(temp, "expanded")
+                        output("apport-unpack", crash, unpacked)
+                        count += verify_tree(unpacked, finder)
+                    finally:
+                        output("umount", temp)
+            check(count > 0)
+            port.write(json.dumps({"files": count, "journal": True}).encode() + b"\n")
+        except Exception:
+            port.write(b'{"failed":true}\n')
+        finally:
+            signal.alarm(0)
 
 
 def installed(port):
@@ -163,12 +208,14 @@ def installed(port):
     subprocess.run(["systemctl", "poweroff", "--no-block"], check=True)
 
 
-port = globals()["p"]
-try:
-    installed(port)
-except Exception as failure:
-    import traceback
+if "p" in globals():
+    port = globals()["p"]
+    try:
+        installed(port)
+    except Exception as failure:
+        import traceback
 
-    port.write(
-        json.dumps({"failed_line": traceback.extract_tb(failure.__traceback__)[-1].lineno}).encode() + b"\n"
-    )
+        port.write(
+            json.dumps({"failed_line": traceback.extract_tb(failure.__traceback__)[-1].lineno}).encode()
+            + b"\n"
+        )

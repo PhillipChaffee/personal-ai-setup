@@ -11,13 +11,15 @@ import re
 import resource
 import secrets
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
 import termios
 import time
-from typing import Any, NamedTuple
+from types import FrameType
+from typing import Any, NamedTuple, NoReturn
 
 
 ASSETS = Path("/run/brain-netboot")
@@ -253,9 +255,8 @@ class Target(NamedTuple):
     inventory: Inventory
     disk: str
     udev_serial: str
-    root: str
     major_minor: str
-    source_uuid: str
+    diskseq: str
 
 
 def discover(run_id: str, recipient: str) -> Target:
@@ -283,13 +284,12 @@ def discover(run_id: str, recipient: str) -> Target:
     require(re.fullmatch(r"[0-9A-Za-z_.:-]{1,256}", serial) and
             disk["serial"] in (serial, props.get("ID_SERIAL_SHORT")), "Unrecognized udev disk serial.")
     binding = (run_id, int(instance), disk["serial"], disk["size"])
-    return Target(binding, disk["path"], serial, root["path"], root["maj:min"], source[0])
+    return Target(binding, disk["path"], serial, disk["maj:min"], output("blockdev", "--getdiskseq", disk["path"]))
 
 
 def storage_config(path: str, serial: str, efi: bool) -> dict[str, list[dict[str, Any]]]:
     actions: list[dict[str, Any]] = [
-        dict(id="disk", type="disk", match={"path": path, "serial": serial}, ptable="gpt",
-             wipe="superblock-recursive", grub_device=not efi),
+        dict(id="disk", type="disk", match={"path": path, "serial": serial}, ptable="gpt", grub_device=not efi),
         dict(id="firmware", type="partition", device="disk", number=1, size="512M" if efi else "1M",
              flag="boot" if efi else "bios_grub", grub_device=efi),
         dict(id="boot", type="partition", device="disk", number=2, size="1536M"),
@@ -312,23 +312,28 @@ def cleanup_private() -> None:
         shutil.rmtree(PRIVATE)
 
 
-def consume_source(path: str, major_minor: str, source_uuid: str) -> None:
-    # The first authorized write invalidates only the disposable root's ext4
-    # signature. Even a failure before curtin starts cannot replay this boot.
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    try:
-        device = os.fstat(fd)
-        require(stat.S_ISBLK(device.st_mode) and
-                f"{os.major(device.st_rdev)}:{os.minor(device.st_rdev)}" == major_minor,
-                "Bootstrap device changed before partitioning.")
-        pinned = f"/proc/self/fd/{fd}"
-        probe = ["blkid", "-p", "-s", "UUID", "-o", "value", pinned]
-        require(subprocess.run(probe, check=True, pass_fds=(fd,), capture_output=True).stdout.strip().decode() == source_uuid,
-                "Bootstrap UUID changed before partitioning.")
-        subprocess.run(["wipefs", "--lock=yes", "--all", "--types", "ext4", pinned], check=True, pass_fds=(fd,), capture_output=True)
-        require(subprocess.run(probe, pass_fds=(fd,), capture_output=True).returncode == 2, "Disposal of bootstrap UUID failed.")
-    finally:
-        os.close(fd)
+def start_disk_pin(target: Target) -> str:
+    # An open gendisk retains the virtio-blk/SCSI disk index even on unplug.
+    # Curtin can never reopen a replacement under this hardware device name.
+    driver = Path("/sys/dev/block", target.major_minor, "device/driver").resolve(strict=True).name
+    require(driver in {"virtio_blk", "sd"} and re.fullmatch(r"/dev/(?:vd|sd)[a-z]+", target.disk),
+            "Unqualified system disk driver.")
+    (PRIVATE / "disk-pinned").touch(exist_ok=False)
+    subprocess.run(["systemd-run", "--unit=brain-install-disk", "--service-type=exec",
+                    "--property=StandardInput=file:" + target.disk, "/usr/bin/sleep", "infinity"], check=True)
+    pid = output("systemctl", "show", "brain-install-disk.service", "-p", "MainPID", "--value")
+    require(re.fullmatch("[1-9][0-9]*", pid), "Could not pin system disk.")
+    return f"/proc/{pid}/fd/0"
+
+
+def partition_disk(target: Target, pinned: str) -> None:
+    node = os.stat(pinned)
+    require(stat.S_ISBLK(node.st_mode) and
+            f"{os.major(node.st_rdev)}:{os.minor(node.st_rdev)}" == target.major_minor and
+            output("blockdev", "--getdiskseq", pinned) == target.diskseq, "Approved disk was replaced.")
+    subprocess.run(["sfdisk", "--lock=yes", "--delete", pinned], check=True, capture_output=True)
+    table = json.loads(output("sfdisk", "--json", pinned))["partitiontable"]
+    require(table["label"] == "gpt" and not table.get("partitions"), "Expected an empty approved GPT.")
 
 
 def prepare(run_id: str) -> None:
@@ -337,6 +342,11 @@ def prepare(run_id: str) -> None:
     require(output("findmnt", "-nro", "FSTYPE", "-T", "/run") == "tmpfs" and
             len(Path("/proc/swaps").read_text().splitlines()) == 1, "Expected unswapped installer RAM.")
     recipient = (ASSETS / "recipient").read_text().strip()
+    stop = ASSETS / "restart-stop.yaml"
+    args = Path("/proc/cmdline").read_text().split()
+    require([a for a in args if a.startswith("subiquity.autoinstallpath=")] == [f"subiquity.autoinstallpath={stop}"] and
+            [a for a in args if a.startswith("subiquity-storage-version=")] == ["subiquity-storage-version=2"],
+            "Missing one-shot installer policy.")
     initial = discover(run_id, recipient)
 
     def recheck() -> Inventory:
@@ -354,7 +364,13 @@ def prepare(run_id: str) -> None:
     final = CONFIG.with_suffix(".pending")
     with final.open("x") as pending:
         json.dump(profile, pending)
-
+    # A new process selects this higher-priority config before checking its
+    # early-command stamp. The running process already selected CONFIG.
+    reserved = stop.with_suffix(".pending")
+    with reserved.open("x") as blocked:
+        json.dump({"version": "Disk approval already consumed", "error-commands": profile["error-commands"]}, blocked)
+    os.link(reserved, stop)
+    reserved.unlink()
     PRIVATE.mkdir(mode=0o700)
     try:
         install_recovery_tools()
@@ -366,11 +382,16 @@ def prepare(run_id: str) -> None:
         (PRIVATE / "luks").write_bytes(luks.encode())
         (PRIVATE / "binding").write_text(json.dumps(dict(zip(
             ("run_id", "server_id", "disk_serial", "disk_bytes"), initial.inventory, strict=True))))
+        pinned = start_disk_pin(initial)
         recheck()
-        consume_source(initial.root, initial.major_minor, initial.source_uuid)
+        partition_disk(initial, pinned)
         os.replace(final, CONFIG)
     except BaseException:
-        cleanup_private()
+        try:
+            if (PRIVATE / "disk-pinned").exists():
+                subprocess.run(["systemctl", "stop", "brain-install-disk.service"], check=False)
+        finally:
+            cleanup_private()
         raise
 
 
@@ -387,6 +408,7 @@ def finish() -> None:
                 if row.strip() and not row.lstrip().startswith("#")]
     require(len(crypttab) == 1 and crypttab[0][2] == "none", "Installed root will not prompt for its key.")
     try:
+        configure_target_user(Path("/target/etc/cloud/cloud.cfg.d/99-installer.cfg"))
         subprocess.run(["chroot", "/target", "chpasswd", "--encrypted"],
                        input=b"brainadmin:" + (PRIVATE / "admin").read_bytes(), capture_output=True, check=True)
         with Path("/target/etc/brain-netboot.json").open("x") as marker:
@@ -395,7 +417,40 @@ def finish() -> None:
         cleanup_private()
 
 
+def configure_target_user(path: Path) -> None:
+    import yaml
+
+    cfg = yaml.safe_load(path.read_bytes())
+    datasource = cfg["datasource"]["None"]
+    userdata = yaml.safe_load(datasource["userdata_raw"])
+    users = userdata["users"]
+    require(len(users) == 1 and users[0]["name"] == "brainadmin" and users[0]["lock_passwd"] is False,
+            "Unexpected target cloud-init identity.")
+    keys = users[0].get("ssh_authorized_keys", [])
+    if keys:
+        install_keys = ("import sys; from cloudinit.ssh_util import setup_user_keys; "
+                        "setup_user_keys(set(sys.stdin.read().splitlines()), 'brainadmin')")
+        subprocess.run(["chroot", "/target", "/usr/bin/python3", "-I", "-c", install_keys],
+                       input=("\n".join(keys) + "\n").encode(), check=True)
+    userdata["users"] = []  # The account and its authorized keys now exist.
+    datasource["userdata_raw"] = "#cloud-config\n" + json.dumps(userdata)
+    pending = path.with_suffix(".pending")
+    with pending.open("x") as stream:
+        json.dump(cfg, stream)
+    os.replace(pending, path)
+
+
+def interrupted(signum: int, frame: FrameType | None) -> NoReturn:
+    raise SystemExit("Installer interrupted.")
+
+
+def handle_interrupts() -> None:
+    for sig in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, interrupted)
+
+
 if __name__ == "__main__":
+    handle_interrupts()
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.umask(0o077)
     match sys.argv[1:]:

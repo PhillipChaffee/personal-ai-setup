@@ -1,11 +1,12 @@
 """Public cloud-init interface shared by Debian and the Ubuntu installer."""
 import base64
-import gzip
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -15,9 +16,10 @@ RENDER = ROOT / "installer/ubuntu/render.py"
 RECIPIENT = "age1" + "q" * 58
 
 
-def exported_late_commands(seed):
-    item = next(f for f in seed["write_files"] if f["path"].endswith("/late-commands.json"))
-    return json.loads(gzip.decompress(base64.b64decode(item["content"])))
+def asset(seed, name):
+    data = base64.b64decode(seed["write_files"][0]["content"])
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:xz") as bundle:
+        return bundle.extractfile(name).read()
 
 
 class SeedTests(unittest.TestCase):
@@ -42,9 +44,8 @@ class SeedTests(unittest.TestCase):
         output = (self.directory / "seed/user-data").read_bytes()
         self.assertLessEqual(len(output), 32768)
         seed = json.loads(output.split(b"\n", 1)[1])
-        boot = next(f for f in seed["write_files"] if f["path"].endswith("/bootstrap.sh"))
-        self.assertEqual(gzip.decompress(base64.b64decode(boot["content"])),
-                         (RENDER.parent / "bootstrap.sh").read_bytes())
+        (self.directory / "assets.tar.xz").write_bytes(base64.b64decode(seed["write_files"][0]["content"]))
+        self.assertEqual(asset(seed, "bootstrap.sh"), (RENDER.parent / "bootstrap.sh").read_bytes())
         probe = self.directory / "probe"
         probe.write_text('printf "%s\\n" "$@"')
         release = self.directory / "os-release"
@@ -53,11 +54,12 @@ class SeedTests(unittest.TestCase):
             with self.subTest(stage=stage):
                 release.write_text(f"ID={distro}\nVERSION_CODENAME={codename}\n")
                 runcmd = seed["runcmd"][0].copy()
-                runcmd[2] = runcmd[2].replace("/etc/os-release", str(release)).replace(boot["path"], str(probe))
+                runcmd[2] = runcmd[2].replace("/etc/os-release", str(release)).replace(
+                    "/run/brain-netboot/bootstrap.sh", str(probe)).replace("/run/brain-netboot", str(self.directory))
                 check = subprocess.run(runcmd, capture_output=True, check=True, text=True)
                 self.assertEqual(check.stdout.splitlines(), ["stage", "brain-test"] if stage == "bootstrap" else [])
         self.assertEqual(seed["autoinstall"]["ssh"], self.profile["ssh"])
-        self.assertEqual(exported_late_commands(seed), self.profile["late-commands"])
+        self.assertEqual(json.loads(asset(seed, "late-commands.json")), self.profile["late-commands"])
         self.assertFalse(seed["autoinstall"]["refresh-installer"]["update"])
 
     def test_rejects_shell_metacharacters_and_oversize_seed(self):
@@ -73,12 +75,11 @@ class SeedTests(unittest.TestCase):
         data = (self.directory / "seed/user-data").read_bytes()
         live = json.loads(data.split(b"\n", 1)[1])["autoinstall"]
         self.assertEqual(live["early-commands"], [
+            ["tar", "-xJf", "/run/brain-netboot/assets.tar.xz", "-C", "/run/brain-netboot"],
             ["bash", "/run/brain-netboot/bootstrap.sh", "source-released", "brain-test"],
             ["/usr/bin/python3", "/run/brain-netboot/installer.py", "prepare", "brain-test"]])
         self.assertEqual(live["interactive-sections"], ["*"])
-        files = json.loads(data.split(b"\n", 1)[1])["write_files"]
-        source = next(item for item in files if item["path"].endswith("/installer.py"))
-        self.assertEqual(gzip.decompress(base64.b64decode(source["content"])),
+        self.assertEqual(asset(json.loads(data.split(b"\n", 1)[1]), "installer.py"),
                          (RENDER.parent / "installer.py").read_bytes())
         self.assertNotIn("storage", live)
         self.assertNotIn("identity", live)
@@ -160,11 +161,10 @@ class SeedTests(unittest.TestCase):
                 data = (self.directory / "seed/user-data").read_bytes()
                 self.assertLessEqual(len(data), 32768)
                 seed = json.loads(data.split(b"\n", 1)[1])
-                self.assertEqual(exported_late_commands(seed), self.profile["late-commands"])
+                self.assertEqual(json.loads(asset(seed, "late-commands.json")), self.profile["late-commands"])
                 self.assertEqual(seed["autoinstall"]["ssh"]["authorized-keys"],
                                  [public_key.read_text()] if keyed else [])
-                recipient = next(f for f in seed["write_files"] if f["path"].endswith("/recipient"))
-                self.assertEqual(gzip.decompress(base64.b64decode(recipient["content"])).decode().strip(), RECIPIENT)
+                self.assertEqual(asset(seed, "recipient").decode().strip(), RECIPIENT)
 
 
 class StorageTests(unittest.TestCase):
@@ -224,6 +224,10 @@ class StorageTests(unittest.TestCase):
                 self.assertEqual(actions["disk"]["match"],
                                  {"path": "/dev/vda", "serial": "virtio-BRAIN-123"})
                 self.assertEqual(actions["disk"]["ptable"], "gpt")
+                self.assertFalse(any(a.get("wipe") for a in actions.values() if a["type"] in ("disk", "partition")))
+                boot = (RENDER.parent / "bootstrap.sh").read_text()
+                self.assertIn("subiquity-storage-version=2", boot)
+                self.assertIn("subiquity.autoinstallpath=$assets/restart-stop.yaml", boot)
                 self.assertEqual(actions["firmware"]["flag"], "boot" if efi else "bios_grub")
                 self.assertEqual(actions["firmware"].get("grub_device", False), efi)
                 self.assertEqual(actions["disk"].get("grub_device", False), not efi)
@@ -271,19 +275,20 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(calls[1][-1], calls[0][-2])
 
     def test_prepare_withholds_destructive_work_until_the_last_live_recheck(self):
-        for refusal in ("stale", "replaced", "none"):
+        for refusal in ("stale", "replaced", "terminated", "none"):
             with self.subTest(refusal=refusal):
                 self.check_prepare(refusal)
 
     def check_prepare(self, refusal):
         from contextlib import ExitStack
         import secrets
+        import signal
         from unittest.mock import patch
         import yaml
 
         guest = self.guest
         binding = ("test-run", 123, self.disk["serial"], self.disk["size"])
-        initial = guest.Target(binding, self.disk["path"], self.disk["serial"], "/dev/vda1", "252:1", self.uuid)
+        initial = guest.Target(binding, self.disk["path"], self.disk["serial"], "252:0", "123")
         luks, admin = (secrets.token_hex(24) for _ in range(2))
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as mocks:
             assets = Path(tmp)
@@ -299,6 +304,9 @@ class StorageTests(unittest.TestCase):
             mocks.enter_context(patch.object(guest, "PRIVATE", private))
             mocks.enter_context(patch.object(guest, "install_recovery_tools"))
             def verifier(cmd, **kw):
+                if cmd == ["systemctl", "stop", "brain-install-disk.service"]:
+                    events.append("unpin")
+                    return subprocess.CompletedProcess(cmd, 0)
                 self.assertEqual(cmd, ["openssl", "passwd", "-6", "-stdin"])
                 self.assertTrue(kw["input"] == admin.encode() + b"\n")
                 return subprocess.CompletedProcess(cmd, 0, b"$6$" + secrets.token_hex(48).encode() + b"\n")
@@ -306,6 +314,8 @@ class StorageTests(unittest.TestCase):
             mocks.enter_context(patch.object(guest, "output", return_value="tmpfs"))
             read_text = Path.read_text
             def read(path, *args, **kwargs):
+                if path == Path("/proc/cmdline"):
+                    return f"subiquity.autoinstallpath={assets}/restart-stop.yaml subiquity-storage-version=2"
                 if path == Path("/proc/swaps"):
                     return "Filename Type Size Used Priority\n"
                 return read_text(path, *args, **kwargs)
@@ -324,19 +334,35 @@ class StorageTests(unittest.TestCase):
                 events.append("accept")
                 return luks, admin
             mocks.enter_context(patch.object(guest, "authorize", side_effect=authorize))
+            def pin(target):
+                self.assertEqual(target, initial)
+                self.assertTrue((private / "admin").is_file() and (private / "luks").is_file())
+                (private / "disk-pinned").touch()
+                if refusal == "terminated":
+                    for sig in (signal.SIGTERM, signal.SIGHUP):
+                        mocks.callback(signal.signal, sig, signal.getsignal(sig))
+                    guest.handle_interrupts()
+                    os.kill(os.getpid(), signal.SIGTERM)
+                return "/proc/123/fd/0"
+            mocks.enter_context(patch.object(guest, "start_disk_pin", side_effect=pin))
             def consume(*args):
-                self.assertEqual(args, ("/dev/vda1", "252:1", self.uuid))
+                self.assertEqual(args, (initial, "/proc/123/fd/0"))
                 self.assertEqual(events[-2:], ["accept", "discover"])
                 self.assertEqual(json.loads(config.read_bytes()), original)
                 self.assertTrue((private / "luks").read_bytes() == luks.encode())
+                stop = json.loads((assets / "restart-stop.yaml").read_bytes())
+                self.assertEqual(stop["version"], "Disk approval already consumed")
                 events.append("consumed")
-            mocks.enter_context(patch.object(guest, "consume_source", side_effect=consume))
+            mocks.enter_context(patch.object(guest, "partition_disk", side_effect=consume))
             if refusal != "none":
                 with self.assertRaises(SystemExit):
                     guest.prepare(binding[0])
                 self.assertFalse(private.exists())
                 self.assertEqual(json.loads(config.read_bytes()), original)
                 self.assertNotIn("consumed", events)
+                self.assertEqual("unpin" in events, refusal in ("replaced", "terminated"))
+                self.assertEqual(json.loads((assets / "restart-stop.yaml").read_bytes())["version"],
+                                 "Disk approval already consumed")
                 return
             guest.prepare(binding[0])
             self.assertEqual(events[-1], "consumed")
@@ -398,3 +424,69 @@ class StorageTests(unittest.TestCase):
             self.assertFalse(guest.empty_optical(drive | {"type": "disk"}))
             self.assertEqual(status.call_count, 2)
             self.assertEqual(status.call_args.args, (12, 0x5326, 0x7fffffff))
+
+    def test_cloud_first_boot_does_not_modify_the_existing_admin_verifier(self):
+        import yaml
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "99-installer.cfg"
+            for keys in ([], ["ssh-ed25519 AAAAfake"]):
+                user = {"name": "brainadmin", "lock_passwd": False}
+                if keys:
+                    user["ssh_authorized_keys"] = keys
+                userdata = {"ssh_pwauth": False, "users": [user], "growpart": {"mode": "off"}}
+                none = {"metadata": {"instance-id": "guest"}, "userdata_raw": "#cloud-config\n" + yaml.safe_dump(userdata)}
+                config = {"datasource_list": ["None"], "datasource": {"None": none}}
+                cfg.write_text(yaml.safe_dump(config))
+                with patch("subprocess.run") as install:
+                    self.guest.configure_target_user(cfg)
+                saved = yaml.safe_load(cfg.read_bytes())
+                self.assertEqual(saved["datasource"]["None"]["metadata"], none["metadata"])
+                first_boot = yaml.safe_load(saved["datasource"]["None"]["userdata_raw"])
+                self.assertEqual(first_boot, userdata | {"users": []})
+                if keys:
+                    self.assertEqual(install.call_args.kwargs["input"].decode().splitlines(), keys)
+                else:
+                    install.assert_not_called()
+
+    def test_replaced_or_regular_device_stops_before_sfdisk(self):
+        import stat
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        target = self.guest.Target(("test-run", 123, "disk", 12884901888), "/dev/vda", "disk", "252:0", "67")
+        for mode, major, sequence in ((stat.S_IFREG, 252, "67"), (stat.S_IFBLK, 8, "67"),
+                                      (stat.S_IFBLK, 252, "68")):
+            node = SimpleNamespace(st_mode=mode, st_rdev=os.makedev(major, 0))
+            with self.subTest(mode=mode, major=major, sequence=sequence), \
+                    patch.object(os, "stat", return_value=node), \
+                    patch.object(self.guest, "output", return_value=sequence), \
+                    patch("subprocess.run") as writer, self.assertRaises(SystemExit):
+                try:
+                    self.guest.partition_disk(target, "/proc/123/fd/0")
+                finally:
+                    writer.assert_not_called()
+
+    def test_ordinary_termination_unwinds_the_real_font_context(self):
+        import signal
+        child = """
+import os, signal, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import installer
+directory = Path(sys.argv[2])
+def setfont(args, **kw):
+    if "-O" in args:
+        Path(args[-2]).touch()
+    else:
+        (directory / "restored").touch()
+installer.handle_interrupts()
+with patch("subprocess.run", side_effect=setfont), installer.console_font(directory):
+    os.kill(os.getpid(), int(sys.argv[3]))
+"""
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=sig), tempfile.TemporaryDirectory() as tmp:
+                result = subprocess.run([sys.executable, "-c", child, RENDER.parent, tmp, str(int(sig))],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertTrue((Path(tmp) / "restored").is_file())

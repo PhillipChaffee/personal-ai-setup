@@ -1,6 +1,6 @@
 """Run stock Debian GRUB against the offline signed release in a disposable x86 VM."""
 import base64
-import gzip
+import io
 import hashlib
 import json
 import os
@@ -10,6 +10,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import tarfile
 import time
 
 
@@ -68,16 +69,14 @@ def make_seed(case, media, result):
     command("python3", ROOT / "installer/ubuntu/render.py", "--run-id", "qemu-test",
             "--base-profile", base, "--out", seed, "--recipient", "age1" + "q"*58)
     config = json.loads((seed / "user-data").read_text().split("\n", 1)[1])
-    hashes = []
-    for item in config["write_files"]:
-        if item["path"].endswith(("/bootstrap.sh", "/ram-iso.sh")):
-            data = gzip.decompress(base64.b64decode(item["content"]))
-            hashes.append(f"{hashlib.sha256(data).hexdigest()}  {Path(item['path']).name}\n")
+    bundle = config["write_files"][0]
+    with tarfile.open(fileobj=io.BytesIO(base64.b64decode(bundle["content"])), mode="r:xz") as archive:
+        assets = {entry.name: archive.extractfile(entry).read() for entry in archive}
+    hashes = [f"{hashlib.sha256(assets[name]).hexdigest()}  {name}\n" for name in ("bootstrap.sh", "ram-iso.sh")]
     (result / "source-sha256.txt").write_text("".join(hashes))
     # NoCloud replaces the provider datasource in the guest lab. Redirect its
     # virtual console to a serial log while retaining the production GRUB entry.
-    boot = next(item for item in config["write_files"] if item["path"].endswith("/bootstrap.sh"))
-    original = gzip.decompress(base64.b64decode(boot["content"]))
+    original = assets["bootstrap.sh"]
     assert original.count(b"ci.ds=Hetzner") == 1
     if case == "ram-mount-failure":
         # After authenticating the copy, present a zero-length file at the only
@@ -86,8 +85,10 @@ def make_seed(case, media, result):
         assert original.count(guard) == 1
         original = original.replace(guard, b"umount /run/brain-media || stop_brain_media\n"
                                     b": > /run/brain-media/ubuntu.iso || stop_brain_media\n" + guard)
-    boot["content"] = base64.b64encode(gzip.compress(original.replace(
-        b"ci.ds=Hetzner", b"ds=nocloud console=tty0 console=ttyS0,115200"), mtime=0)).decode()
+    assets["bootstrap.sh"] = original.replace(b"ci.ds=Hetzner", b"ds=nocloud console=tty0 console=ttyS0,115200")
+    sys.path.insert(0, str(ROOT / "installer/ubuntu"))
+    from render import archive as pack_assets
+    bundle["content"] = base64.b64encode(pack_assets(assets)).decode()
     files = {name: (media / name).read_bytes() for name in ("SHA256SUMS", "SHA256SUMS.gpg")}
     files.update({"case": case.encode(), "mirror.py": SERVER.encode()})
     for name, content in files.items():
@@ -129,7 +130,8 @@ echo "QEMU-PASS-$(cat case)"
 poweroff -f
 '''.replace("BOOTCMD", bootcmd)]]
     early = config["autoinstall"]["early-commands"]
-    check = shlex.join(early[0])
+    unpack, release, _ = early
+    check = shlex.join(release)
     probe = r'''
 exec >/dev/ttyS0 2>&1
 set -euo pipefail
@@ -161,7 +163,7 @@ fi
 echo "QEMU-PASS-$(cat /run/brain-lab/case)"
 poweroff -f
 '''
-    early[:] = [["bash", "-ec", probe], ["false"]]
+    early[:] = [unpack, ["bash", "-ec", probe], ["false"]]
     (seed / "user-data").write_text("#cloud-config\n" + json.dumps(config))
     (seed / "meta-data").write_text("instance-id: '98765'\nlocal-hostname: netboot-test\n")
     command("xorriso", "-as", "mkisofs", "-quiet", "-V", "cidata", "-J", "-r", "-o",

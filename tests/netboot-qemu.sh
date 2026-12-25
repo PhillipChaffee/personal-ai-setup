@@ -7,7 +7,7 @@ set -euo pipefail
 : "${NETBOOT_RESULTS:?Set NETBOOT_RESULTS to a new private results directory}"
 root=$(cd "$(dirname "$0")/.." && pwd)
 case "$1" in
-    encrypted-root|extra-disk|stale-receipt|interrupted-install)
+    encrypted-root|extra-disk|stale-receipt|interrupted-install|same-live-restart)
         exec python3 -B "$root/tests/storage_qemu/run.py" "$1" "$NETBOOT_MEDIA" "$NETBOOT_RESULTS"
         ;;
 esac

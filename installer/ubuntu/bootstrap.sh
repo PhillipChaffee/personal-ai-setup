@@ -106,7 +106,7 @@ cat <<'ENTRY'
 if [ "\$boot_once" = true -a "\$default" = '$entry' ]; then
 menuentry 'Verified Ubuntu installer' --id '$entry' {
     search --no-floppy --fs-uuid --set=root $uuid
-    linux $state/vmlinuz boot=casper toram ip=dhcp ci.ds=Hetzner autoinstall nopersistent noprompt panic=0 brain.source=$uuid
+    linux $state/vmlinuz boot=casper toram ip=dhcp ci.ds=Hetzner autoinstall subiquity-storage-version=2 subiquity.autoinstallpath=$assets/restart-stop.yaml nopersistent noprompt panic=0 brain.source=$uuid
     initrd $state/initrd $state/brain.cpio
 }
 fi
