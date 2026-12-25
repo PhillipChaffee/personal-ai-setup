@@ -131,3 +131,22 @@ With the correct certificate and a deliberately invalid pairing key, both machin
 The wrong-key warning blocked normal quit and a termination request. The operator verified the specific trial process, its child connection and sole dialog, then force-quit that launch. After confirming the app was closed, the operator cleared the matching trial backend and verified that it was disabled. No Keychain reset or change to Terminal preferences was needed.
 
 Deletion removed the server, both auto-delete primary IPs and the empty labeled firewall. All 14 inventory categories were empty on repeated checks. The cleanup timer was retired. The trial took one started hour, about USD 0.058. The updated estimate for 19 started hours across eight trials is USD 1.10 before model charges. No invoice was queried.
+
+## Terraform network boot
+
+**Status, December 24–25, 2026.** Network boot is opt-in. The current implementation still needs one fresh Hetzner installation, all five [base acceptance tests](acceptance.md#base--goose-desktop-on-my-mac) and verified teardown. Trial 8 qualified the optical install.
+
+The earlier [network-boot experiment](superpowers/specs/2026-12-24-terraform-netboot.md#what-the-trial-established) booted Debian 13 on a Helsinki CPX42, installed encrypted Ubuntu 24.04.5 amd64, powered off and required one unlock. Both experimental servers were removed. That prototype supplied disposable credentials in user data and used a fixed disk path. The implementation under qualification generates credentials in the guest and waits for the owner to recover them and confirm the disk.
+
+| Check | Evidence from the implementation |
+| --- | --- |
+| Cloud lifecycle | Terraform 1.16.2 and the locked hcloud provider 1.72.0 passed three Terraform tests. Against a local HTTP stand-in for Hetzner, the real provider sent the firewall, SSH key and exact public seed in the server creation request. The second plan showed three unchanged resources. Destroy removed all three. |
+| Installer media | Six x86 QEMU cases at `6f571c6` exercised the authenticated ISO, RAM boot, release of the Debian source disk and failure paths. On the revised installer, an altered manifest signature, bad ISO digest and interrupted download each stopped before selection of the Ubuntu boot entry. |
+| Recovery and storage | At `af41448` the stock installer booted from the verified image, the owner harness decrypted both independent backups and the guest acknowledged the disk receipt. Curtin started writing the approved target. The offline package mirror then lacked 15 target packages. Installation, two cold boots and all storage rejection cases still need a complete run against this implementation. |
+| Resume and Desktop checks | The runtime pinned by `4728b5f` passed the offline suites on macOS (168 passed, one Linux-only skip) and Ubuntu (169 passed). Real loopback SSH and password-required sudo exercised host and owner key selection. An independent Desktop check against the new brain on the owner's tailnet remains pending. |
+
+A read-only preflight found the test project empty. The quoted CPX42 in Helsinki had 8 vCPUs, 16 GB RAM and a 320 GB disk. The combined server and primary IPv4 price was USD 0.1124/hour or USD 70.09/month. This qualification has created zero Hetzner servers and sent zero billed model requests. Obtain a fresh quote and purchase approval for one server before applying a saved plan. Model use needs separate approval.
+
+Before changing the default, verify that public IPv4 and IPv6 connections to ports 22 and 3284 fail during bootstrap and after installation. Complete A1–A5, confirm that a second Terraform plan has no changes, and destroy the trial through its Terraform state. Compare final project inventory to the starting inventory, including both primary IPs, the firewall and the SSH key. Verify removal of the trial Tailscale device and local Desktop pairing.
+
+The owner must also accept the firewall check's timing. Terraform includes the firewall in the create request, Debian starts immediately, and the skill inspects the applied firewall before disk confirmation. The optical route supports inspection before first power-on. A separately installed skill needs its signed runtime commit reachable from a durable ref in the official repository. Until publication, use the [documented clean local checkout](../skills/setup-hetzner-brain/references/netboot.md#start-with-the-original-run).

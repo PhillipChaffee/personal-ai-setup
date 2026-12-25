@@ -6,6 +6,8 @@ Use synthetic prompts and a disposable GitHub repo. Record the commit, client an
 
 ## Base · Goose Desktop on my Mac
 
+The checked results below apply to the optical install in Trial 8. A fresh Terraform network-boot installation must pass the same A1–A5 tests on Hetzner. See the [network-boot qualification record](hetzner-trials.md#terraform-network-boot).
+
 - [x] **A1 · Start clean.** Install on a fresh encrypted brain. Connect Desktop over Tailscale with the printed certificate fingerprint. No coding agent, local model key or GitHub account is required.
 - [x] **A2 · Prove the remote session.** Send “Our test project is Maple 47. Reply with its name.” Confirm a real answer and find the chat in the brain's session history. A successful health check alone is insufficient.
 - [x] **A3 · Resume.** Quit Desktop, reopen the same chat and ask “What is the test project?” It answers “Maple 47” and each turn appears once.
