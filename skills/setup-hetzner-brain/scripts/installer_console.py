@@ -3,6 +3,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 import getpass
 import hashlib
+import os
 import re
 import struct
 import subprocess
@@ -168,6 +169,7 @@ def open_login(urls: list[str]) -> None:
         sys.exit("Expected one Tailscale sign-in code. Check the private console.")
     # Pass a validated URL over stdin. Never put the one-time link in argv.
     subprocess.run(["/usr/bin/osascript", "-"], input=f'open location "{urls[0]}"\n',
+                   env={k: v for k, v in os.environ.items() if k not in ("HCLOUD_TOKEN", "HCLOUD_CONTEXT")},
                    text=True, capture_output=True, check=True, timeout=15)
 
 

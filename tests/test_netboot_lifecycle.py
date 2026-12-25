@@ -1,7 +1,10 @@
 """Exercise run ownership and approval without an account or network."""
 from contextlib import ExitStack
 import ipaddress
+import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -219,6 +222,231 @@ class Cli(RunFixture):
 
     def approve(self):
         return netboot.recovery.load_ledger(self.run)["review"]["code"]
+
+    def awaiting_boot(self, stage="disk-approved"):
+        self.cli("plan", *self.first)
+        self.cli("apply", "--approve", self.approve())
+        ledger = netboot.recovery.load_ledger(self.run)
+        ledger.update(stage=stage, disk_serial="HC-123", disk_bytes=343597383680)
+        netboot.recovery.write_ledger(self.run, ledger)
+        self.inventory["server"][0]["status"] = "off"
+
+    def test_resume_after_poweroff_requires_guest_proof(self):
+        self.awaiting_boot()
+        status = json.loads(self.cli("status"))
+        self.assertEqual(status.get("power"), "off")
+        self.assertEqual(status["stage"], "disk-approved")
+        with self.assertRaisesRegex(SystemExit, "running"):
+            self.cli("resume", "--step", "verify-guest")
+        self.assertEqual(netboot.recovery.load_ledger(self.run)["stage"], "disk-approved")
+        self.assertEqual(len(self.applied), 1)
+
+    def test_resume_after_unlock_skips_installer(self):
+        self.awaiting_boot("installed")
+        self.inventory["server"][0]["status"] = "running"
+        with self.assertRaisesRegex(SystemExit, "console"):
+            self.cli("resume", "--step", "verify-guest")
+        self.assertEqual(netboot.recovery.load_ledger(self.run)["stage"], "installed")
+        self.assertEqual(len(self.applied), 1)
+
+    def test_optical_ledger_stays_on_optical_path(self):
+        self.run.mkdir(mode=0o700)
+        netboot.recovery.write_ledger(self.run, dict(method="optical", server_id=101))
+        with self.assertRaisesRegex(SystemExit, "optical"):
+            self.cli("status")
+        self.assertEqual(self.applied, [])
+        self.assertEqual(netboot.recovery.load_ledger(self.run), dict(method="optical", server_id=101))
+
+    def pending_fixture(self):
+        import hashlib
+        self.awaiting_boot("receipt-pending")
+        self.inventory["server"][0]["status"] = "running"
+        identity = self.parent / "identity"
+        subprocess.run(["age-keygen", "-o", str(identity)], check=True, capture_output=True)
+        recipient = subprocess.check_output(["age-keygen", "-y", str(identity)], text=True).strip()
+        ledger = netboot.recovery.load_ledger(self.run)
+        marker = dict(run_id="test", server_id=10, disk_serial="HC-123", disk_bytes=343597383680)
+        payload = dict(marker, version=1, luks_password="1"*48, admin_password="2"*48, receipt="3"*40)
+        cipher = netboot.recovery.age(["-r", recipient], json.dumps(payload).encode())
+        ledger.update(recipient=recipient, recovery_sha256=hashlib.sha256(cipher).hexdigest())
+        binding = netboot.recovery.inventory_binding(ledger, "HC-123", 343597383680)
+        ledger["offer_sha256"] = hashlib.sha256(netboot.recovery.OFFER + binding + cipher).hexdigest()
+        primary = self.run / ("recovery-" + ledger["recovery_sha256"] + ".age")
+        backup = self.parent / "offsite.age"
+        for path in (primary, backup):
+            netboot.recovery.save_copy(path, cipher)
+        ledger["backup_file"] = str(backup)
+        netboot.recovery.write_ledger(self.run, ledger)
+        ip, pin = "100.64.0.8", "SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA"
+        scan = "100.64.0.8 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"
+        ancestry = [{"type": "disk", "serial": "HC-123", "size": 343597383680}]
+        for kind in ("part", "crypt", "lvm"):
+            ancestry = [{"type": kind, "children": ancestry}]
+        facts = dict(marker=marker, instance="10", dmi="10", os="ubuntu", version="24.04", arch="x86_64",
+                     root=ancestry, hostname="ai-brain", ip=ip, ssh_listeners=[ip + ":22"],
+                     storage=True, complete=False, setup="inactive",
+                     boot_id="0c17d663-493f-49ce-964d-88f347a69a66")
+        for name, source in (("ssh-keyscan", "print(" + repr(scan) + ")"),
+                             ("ssh", "import os,sys\nfrom pathlib import Path\n"
+                              "assert 'StrictHostKeyChecking=yes' in sys.argv and 'ForwardAgent=no' in sys.argv\n"
+                              "assert 'IdentitiesOnly=yes' in sys.argv and '-i' in sys.argv\n"
+                              "assert Path(sys.argv[sys.argv.index('-i') + 1]).read_text().strip() == " + repr(self.PUBLIC) + "\n"
+                              "assert 'HCLOUD_TOKEN' not in os.environ and 'brainadmin@100.64.0.8' in sys.argv\n"
+                              "assert sys.stdin.read() == '2'*48 + chr(10)\n"
+                              "filename = 'endpoint' if 'openssl x509' in sys.argv[-1] else 'facts'\n"
+                              "print(Path(__file__).with_name(filename).read_text())")):
+            path = self.parent / name
+            path.write_text("#!" + sys.executable + "\n" + source)
+            path.chmod(0o700)
+        return facts, ip, pin, marker, primary, backup, cipher
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_pending_receipt_reconciles_only_with_authenticated_installed_guest_and_two_copies(self):
+        facts, ip, pin, marker, primary, backup, cipher = self.pending_fixture()
+        endpoint = ["--step", "verify-guest", "--ip", ip, "--ssh-pin", pin]
+        with patch.dict(os.environ, {"PATH": str(self.parent) + os.pathsep + os.environ["PATH"]}):
+            record = self.parent / "facts"
+            for field, mismatch in (("instance", "11"), ("dmi", "11"), ("os", "debian"), ("version", "22.04"),
+                                    ("marker", dict(marker, disk_bytes=1)), ("root", []), ("storage", False),
+                                    ("root", [{"type": "disk"}]), ("hostname", "stranger"), ("ssh_listeners", ["0.0.0.0:22"])):
+                record.write_text(json.dumps(facts | {field: mismatch}))
+                with self.subTest(field=field), self.assertRaises(SystemExit):
+                    self.cli("resume", *endpoint)
+                self.assertEqual(netboot.recovery.load_ledger(self.run)["stage"], "receipt-pending")
+            record.write_text(json.dumps(facts))
+            backup.unlink()
+            with self.assertRaises(SystemExit):
+                self.cli("resume", *endpoint)
+            os.link(primary, backup)
+            with self.assertRaises(SystemExit):
+                self.cli("resume", *endpoint)
+            backup.unlink()
+            netboot.recovery.save_copy(backup, cipher)
+            with self.assertRaises(SystemExit):
+                self.cli("resume", *endpoint[:-1], "SHA256:" + "A"*43)
+            self.cli("resume", *endpoint)
+            self.assertEqual(netboot.recovery.load_ledger(self.run)["stage"], "installed")
+            self.cli("resume", "--step", "verify-guest")
+            self.assertEqual(len(self.applied), 1)
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_reboot_and_interrupted_desktop_keep_pairing_and_require_new_proof(self):
+        facts, ip, pin, *_ = self.pending_fixture()
+        observed = self.parent / "facts"
+        observed.write_text(json.dumps(facts))
+        tls = ":".join(["AB"] * 32)
+        listeners = self.parent / "endpoint"
+        listeners.write_text("\n".join([facts["boot_id"], ip + ":22", ip + ":3284", "sha256 Fingerprint=" + tls]))
+        profile = self.parent / "desktop.json"
+        prior = json.dumps({"externalGoosed": {"enabled": True, "url": "https://100.64.0.99:3284"}})
+        profile.write_text(prior)
+        post = netboot.postboot
+
+        def stage():
+            return netboot.recovery.load_ledger(self.run)["stage"]
+
+        real_run = subprocess.run
+        def invoke(command, *args, **kwargs):
+            if command[2:] != [str(post.SCRIPTS / "mac_desktop.py"), "verify", ip, tls]:
+                return real_run(command, *args, **kwargs)
+            self.assertNotIn("HCLOUD_TOKEN", kwargs["env"])
+            with patch.object(post.mac_desktop, "authenticate"), patch.object(post.mac_desktop, "desktop_socket",
+                               return_value=socket_open):
+                post.mac_desktop.verify(profile, ip, tls)
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.dict(os.environ, {"PATH": str(self.parent) + os.pathsep + os.environ["PATH"]}), \
+                patch.object(sys, "platform", "darwin"), patch.object(post.mac_desktop, "PROFILE", profile), \
+                patch.object(post.mac_prompt, "launch", side_effect=SystemExit("closed")), \
+                patch.object(subprocess, "run", side_effect=invoke):
+            self.cli("resume", "--step", "verify-guest", "--ip", ip, "--ssh-pin", pin)
+            observed.write_text(json.dumps(facts | {"setup": "activating"}))
+            with self.assertRaisesRegex(SystemExit, "still active"):
+                self.cli("resume", "--step", "together")
+            observed.write_text(json.dumps(facts))
+            with self.assertRaisesRegex(SystemExit, "closed"):
+                self.cli("resume", "--step", "together")
+            self.assertEqual(stage(), "installed")
+            observed.write_text(json.dumps(facts | {"complete": True}))
+            self.cli("resume", "--step", "together")
+            self.assertEqual(stage(), "setup-verified")
+            socket_open = True
+            with self.assertRaises(SystemExit):
+                self.cli("resume", "--step", "desktop")
+            self.assertEqual(profile.read_text(), prior)
+            profile.write_text(json.dumps({"externalGoosed": post.mac_desktop.pairing(ip, tls, "c"*64)}))
+            socket_open = False
+            with self.assertRaisesRegex(SystemExit, "No active"):
+                self.cli("resume", "--step", "desktop")
+            self.assertEqual(stage(), "setup-verified")
+            socket_open = True
+            self.cli("resume", "--step", "desktop")
+            self.assertEqual(stage(), "desktop-verified")
+            self.inventory["server"][0]["status"] = "off"
+            self.assertEqual(json.loads(self.cli("status"))["stage"], "unlock-required")
+            with self.assertRaisesRegex(SystemExit, "running"):
+                self.cli("resume", "--step", "desktop")
+            self.inventory["server"][0]["status"] = "running"
+            reboot = "e23063a6-f9e5-43d5-90dc-0fff5c1b1920"
+            observed.write_text(json.dumps(facts | {"complete": True, "boot_id": reboot}))
+            with self.assertRaisesRegex(SystemExit, "boot"):
+                self.cli("resume", "--step", "desktop")
+            self.assertEqual(stage(), "installed")
+            listeners.write_text(listeners.read_text().replace(facts["boot_id"], reboot))
+            self.cli("resume", "--step", "desktop")
+            self.assertEqual(stage(), "desktop-verified")
+            self.assertEqual(len(self.applied), 1)
+
+    def test_previous_runtime_pin_cannot_be_changed_during_resume(self):
+        self.cli("plan", *self.first)
+        ledger = netboot.recovery.load_ledger(self.run)
+        self.assertRegex(ledger["runtime_rev"], r"^[0-9a-f]{40}$")
+        ledger["runtime_rev"] = "f" * 40
+        netboot.recovery.write_ledger(self.run, ledger)
+        with patch.object(netboot.hetzner, "hcloud", side_effect=AssertionError), self.assertRaisesRegex(SystemExit, "revision"):
+            self.cli("resume", "--step", "power-on")
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_power_and_private_prompts_do_not_confirm_an_expired_receipt(self):
+        self.pending_fixture()
+        server = self.inventory["server"][0]
+        server["status"] = "off"
+        def api(command, path, *args, **kwargs):
+            if (command, path) == ("server", "poweron"):
+                self.assertEqual((args, kwargs), ((10,), {"action": True}))
+                server["status"] = "running"
+                return None
+            return self.hcloud(command, path, *args)
+        with patch.object(netboot.hetzner, "hcloud", side_effect=api):
+            self.cli("resume", "--step", "power-on")
+            self.cli("resume", "--step", "power-on")
+        with patch.object(sys, "platform", "darwin"), patch.object(netboot.mac_prompt, "launch", side_effect=SystemExit("closed")):
+            with self.assertRaisesRegex(SystemExit, "closed"):
+                self.cli("resume", "--step", "unlock")
+            (self.parent / "identity").unlink()
+            with self.assertRaisesRegex(SystemExit, "identity is unavailable"):
+                self.cli("resume", "--step", "unlock")
+        self.assertEqual(json.loads(self.cli("status"))["stage"], "receipt-pending")
+        self.assertEqual(len(self.applied), 1)
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_owner_reads_one_password_only_in_foreground_private_terminal(self):
+        import contextlib
+        import io
+        self.pending_fixture()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), patch.object(sys.stdin, "isatty", return_value=True), \
+                patch.object(output, "isatty", return_value=True), patch.object(os, "tcgetpgrp", return_value=os.getpgrp()), \
+                patch("builtins.input", side_effect=["wrong", "SHOW 10", ""]):
+            with self.assertRaisesRegex(SystemExit, "Cancelled"):
+                netboot.postboot.reveal(self.run, 10, "unlock")
+            self.assertNotIn("1"*48, output.getvalue())
+            netboot.postboot.reveal(self.run, 10, "unlock")
+        self.assertIn("\x1b[?1049h", output.getvalue())
+        self.assertTrue(output.getvalue().endswith("\x1b[?1049l"))
+        self.assertIn("1"*48, output.getvalue())
+        self.assertNotIn("2"*48, output.getvalue())
+        self.assertNotIn("3"*40, output.getvalue())
 
     def test_fresh_plan_through_missing_state_and_reviewed_teardown(self):
         import json

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -56,15 +57,33 @@ end run
 
 def terminal(script: str, *args: str) -> str:
     return subprocess.run(["/usr/bin/osascript", "-", *args], input=script,
+                          env={k: v for k, v in os.environ.items() if k not in ("HCLOUD_TOKEN", "HCLOUD_CONTEXT")},
                           capture_output=True, text=True, check=True, timeout=15).stdout.strip()
 
 
-def wait_result(path: Path) -> str:
+PRESENT = """
+on run argv
+    tell application "Terminal"
+        if not running then return "gone"
+        set winID to (item 1 of argv) as integer
+        if not (exists window id winID) then return "gone"
+        set w to window id winID
+        if (count of tabs of w) is not 1 then return "changed"
+        if tty of selected tab of w is not (item 2 of argv) then return "changed"
+        return "present"
+    end tell
+end run
+"""
+
+
+def wait_result(path: Path, window: list[str]) -> str:
     for _ in range(900):
         if path.exists():
             result = path.read_text().strip()
             if result:
                 return result
+        if terminal(PRESENT, *window) != "present":
+            return ""
         time.sleep(1)
     return ""
 
@@ -73,8 +92,21 @@ def launch(command: list[str]) -> None:
     with tempfile.TemporaryDirectory(prefix="brain-prompt-") as folder:
         script = Path(folder) / "prompt"
         status = Path(folder) / "result"
+        helper = Path(command[2]).name if len(command) >= 3 and command[0] == sys.executable else ""
+        search = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        if helper in ("netboot_recovery.py", "netboot_postboot.py"):
+            age = shutil.which("age")
+            if not age:
+                sys.exit("Install age on the provisioning host before opening recovery.")
+            bin_dir = Path(folder) / "bin"
+            bin_dir.mkdir(mode=0o700)
+            (bin_dir / "age").symlink_to(Path(age).resolve(strict=True))
+            search = str(bin_dir) + ":" + search
+        if helper in ("mac_ssh.py", "mac_desktop.py") and os.environ.get("SSH_AUTH_SOCK"):
+            command = ["env", "SSH_AUTH_SOCK=" + os.environ["SSH_AUTH_SOCK"], *command]
         script.write_text(
-            "set +x\nexport PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\n"
+            "set +x\nunset HCLOUD_TOKEN HCLOUD_CONTEXT\n"
+            f"export PATH={shlex.quote(search)}\n"
             f"if {shlex.join(command)}; then\n"
             f"  echo ok > {shlex.quote(str(status))}\n"
             "else\n"
@@ -85,7 +117,7 @@ def launch(command: list[str]) -> None:
         if len(window) != 2:
             sys.exit("Check Terminal privately. Unable to identify the new window.")
         print("Private prompt opened in Mac Terminal.", flush=True)
-        if wait_result(status) != "ok":
+        if wait_result(status, window) != "ok":
             sys.exit("Prompt failed or timed out. Check Terminal before retrying.")
         if terminal(CLOSE, *window) not in ("closed", "gone"):
             print("Prompt succeeded. The window changed or is busy. Close it manually.")
@@ -107,6 +139,7 @@ def main(argv: list[str] | None = None) -> None:
         remote.add_argument("pin")
         if mode == "connect":
             remote.add_argument("tls")
+            remote.add_argument("--identity-public", type=Path)
     args = parser.parse_args(argv)
     scripts = Path(__file__).resolve().parent
     if args.mode == "recover-netboot":
@@ -126,8 +159,9 @@ def main(argv: list[str] | None = None) -> None:
         if args.mode == "connect":
             if not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){31}[0-9a-fA-F]{2}", args.tls):
                 sys.exit("Expected the Goose TLS fingerprint.")
+            selection = ["--identity-public", str(args.identity_public)] if args.identity_public else []
             launch([sys.executable, "-B", str(scripts / "mac_desktop.py"), "pair",
-                    str(args.ip), args.tls, args.pin])
+                    str(args.ip), args.tls, args.pin, *selection])
             return
         command = "sudo bash /opt/brain-setup/scripts/first-boot.sh"
         if args.mode == "pair":

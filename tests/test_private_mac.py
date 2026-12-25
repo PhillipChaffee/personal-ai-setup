@@ -1,6 +1,7 @@
 """Exercise private Mac handoffs without an account, browser or terminal."""
 import contextlib
 import io
+import os
 import sys
 import unittest
 from unittest.mock import Mock, patch
@@ -24,7 +25,8 @@ class MacHandoff(unittest.TestCase):
 
     def test_only_one_exact_tailscale_url_goes_to_browser_via_stdin(self):
         good = "https://login.tailscale.com/a/123456789abcdef0"
-        with patch("subprocess.run") as run, contextlib.redirect_stdout(io.StringIO()) as output:
+        with patch("subprocess.run") as run, patch.dict(os.environ, {"HCLOUD_TOKEN": "test-only"}), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
             for urls in [[], [good, good], [good + "?x"], [good + "\n"], [good + '"'],
                          [good.replace("https", "http")], [good.replace(".com", ".com.evil")]]:
                 with self.assertRaises(SystemExit):
@@ -36,6 +38,8 @@ class MacHandoff(unittest.TestCase):
             self.assertIn(good, run.call_args.kwargs["input"])
             self.assertTrue(run.call_args.kwargs["capture_output"])
             self.assertNotIn(good, output.getvalue())
+            self.assertFalse("HCLOUD_TOKEN" in run.call_args.kwargs.get("env", os.environ),
+                             "Browser launcher inherited cloud authority.")
 
     def test_hidden_password_checks_both_entries_before_typing(self):
         secret = "Synthetic-test-42!"

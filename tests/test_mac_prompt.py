@@ -32,6 +32,12 @@ class PrivateTerminal(unittest.TestCase):
         with patch.object(self.mac, "terminal", new=terminal):
             self.mac.launch(["/usr/bin/printenv", "PATH"])
 
+    def test_disappearing_window_interrupts_wait_before_timeout(self):
+        with patch.object(self.mac, "terminal", side_effect=["42 /dev/ttys001", "gone"]), \
+                patch.object(self.mac.time, "sleep", side_effect=AssertionError("waited after closure")), \
+                self.assertRaisesRegex(SystemExit, "Prompt"):
+            self.mac.launch(["false"])
+
     def test_an_error_or_timeout_keeps_the_window(self):
         for outcome in ("error", ""):
             with patch.object(self.mac, "terminal", return_value="42 /dev/ttys001") as terminal, \
@@ -61,6 +67,18 @@ class PrivateTerminal(unittest.TestCase):
             self.assertIn("--tty", argv)
             self.assertEqual(argv[-1], "sudo bash /opt/brain-setup/scripts/first-boot.sh")
 
+    def test_terminal_session_drops_inherited_cloud_authority(self):
+        import os
+        import subprocess
+        def terminal(script, path):
+            result = subprocess.run(["/bin/bash", path], capture_output=True, timeout=5)
+            self.assertEqual(result.stdout, b"")
+            self.assertEqual(result.returncode, 0)
+            return "42 /dev/ttys001"
+        with patch.dict(os.environ, {"HCLOUD_TOKEN": "synthetic"}), patch.object(self.mac, "terminal",
+                side_effect=lambda script, *args: terminal(script, *args) if script == self.mac.OPEN else "closed"):
+            self.mac.launch(["/bin/sh", "-c", 'test -z "${HCLOUD_TOKEN-}"'])
+
     def test_named_context_only_and_no_token_in_launchers(self):
         import os
         label = "a"*16
@@ -74,6 +92,30 @@ class PrivateTerminal(unittest.TestCase):
             cmd = start.call_args.args[0]
             self.assertIn("HCLOUD_CONTEXT=trial", cmd)
             self.assertEqual(cmd[-4:], ["identity", "100", "20", label])
+
+    def test_private_window_uses_the_selected_age_tool_and_ssh_agent(self):
+        import os
+        from pathlib import Path
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            age = root / "age"
+            age.write_text("#!/bin/sh\necho chosen\n")
+            age.chmod(0o700)
+            for helper, source in (("netboot_recovery.py", "import subprocess; print(subprocess.check_output(['age']).decode().strip())"),
+                                   ("mac_ssh.py", "import os; print(os.environ['SSH_AUTH_SOCK'])")):
+                script = root / helper
+                script.write_text(source)
+                def terminal(action, *args, helper=helper):
+                    if action != self.mac.OPEN:
+                        return "closed"
+                    result = subprocess.run(["/bin/bash", *args], capture_output=True, env={"PATH": "/usr/bin:/bin"})
+                    self.assertEqual(result.stdout.strip(), b"chosen" if helper == "netboot_recovery.py" else b"/private/selected agent")
+                    return "42 /dev/ttys001"
+                with patch.object(self.mac, "terminal", side_effect=terminal), patch.dict(os.environ, {
+                        "PATH": folder + ":" + os.environ["PATH"], "SSH_AUTH_SOCK": "/private/selected agent"}):
+                    self.mac.launch([sys.executable, "-B", str(script)])
 
     def test_private_pairing_waits_for_the_owner_before_and_after(self):
         with patch.object(self.mac, "launch") as start:

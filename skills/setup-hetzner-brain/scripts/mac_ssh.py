@@ -12,10 +12,16 @@ import tempfile
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tty", action="store_true", help="Request a terminal for private owner prompts")
+    parser.add_argument("--identity-public", type=Path, help="select this public key's signer from the owner's SSH agent")
     parser.add_argument("address", type=ipaddress.IPv4Address)
     parser.add_argument("fingerprint", help="SHA256:... from the private Ubuntu console")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    identity = []
+    if args.identity_public:
+        if not args.identity_public.is_absolute() or args.identity_public.suffix != ".pub" or not args.identity_public.is_file():
+            sys.exit("Select the absolute path of the approved SSH public key.")
+        identity = ["-o", "IdentitiesOnly=yes", "-i", str(args.identity_public)]
     if args.address not in ipaddress.ip_network("100.64.0.0/10"):
         sys.exit("Expected the verified tailnet IPv4 address.")
     ip = str(args.address)
@@ -36,7 +42,7 @@ def main() -> None:
             "-o", "GlobalKnownHostsFile=/dev/null", "-o", f"UserKnownHostsFile={known}",
             "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "ForwardAgent=no",
             "-o", "BatchMode=yes", "-o", "PreferredAuthentications=publickey",
-            "-o", "ConnectTimeout=10", *(["-t"] if args.tty else []),
+            "-o", "ConnectTimeout=10", *identity, *(["-t"] if args.tty else []),
             f"brainadmin@{ip}", *(args.command or ["hostname"]),
         ], check=False)
         sys.exit(result.returncode)

@@ -339,7 +339,11 @@ def owner_prompt(run: Path, server: int, socket_path: Path) -> None:
         backup = Path(input("Full path for the separate encrypted backup (outside this run): ").strip()).expanduser()
 
     def consent(serial: str, size: int) -> bool:
-        print(f"Run {ledger['run_id']} on server {server}. Disk {serial}, {size} bytes.")
+        print(f"Project {ledger['project']}, run {ledger['run_id']}, server {server}.")
+        print(f"{ledger['server_type']} in {ledger['location']}. Zero attached volumes. Disk {serial}, {size} bytes.")
+        for line in ledger.get("approved_apply", {}).get("summary", []):
+            if "vCPU" in line:
+                print(line)
         print(f"Verified both encrypted copies. Separate backup: {backup}")
         return input(f"To erase this disk type ERASE {serial}: ") == f"ERASE {serial}"
 

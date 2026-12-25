@@ -143,7 +143,7 @@ def save(path: Path, before: bytes, settings: Pairing) -> None:
         os.replace(tmp, path)
 
 
-def private_key(ip: str, ssh_pin: str) -> str:
+def private_key(ip: str, ssh_pin: str, public: Path | None = None) -> str:
     require(sys.stdin.isatty() and sys.stdout.isatty(), "Use a private Mac Terminal.")
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
@@ -151,7 +151,8 @@ def private_key(ip: str, ssh_pin: str) -> str:
     require(pw and "\r" not in pw and "\n" not in pw, "Expected one password.")
     # No PTY or terminal echo. The password goes only to sudo over pinned OpenSSH.
     ssh = Path(__file__).with_name("mac_ssh.py")
-    result = subprocess.run([sys.executable, "-B", str(ssh), ip, ssh_pin,
+    identity = ["--identity-public", str(public)] if public else []
+    result = subprocess.run([sys.executable, "-B", str(ssh), *identity, ip, ssh_pin,
                              "sudo -kS -p '' cat /etc/personal-ai/pairing.env"],
                             input=(pw + "\n").encode(), capture_output=True, timeout=30)
     require(b"SSH host key mismatch" not in result.stderr, "SSH host key mismatch. Stop and check the console.")
@@ -166,12 +167,12 @@ def require_quit() -> None:
             "Quit Goose Desktop before pairing. No update made.")
 
 
-def install(ip: str, pin: str, ssh_pin: str) -> None:
+def install(ip: str, pin: str, ssh_pin: str, public: Path | None = None) -> None:
     require_quit()
     before = PROFILE.read_bytes()
     blank(before)
     print(f"Pair Goose Desktop to https://{ip}:3284. This saves the pairing key in local Desktop settings.")
-    key = private_key(ip, ssh_pin)
+    key = private_key(ip, ssh_pin, public)
     authenticate(ip, pin, key)
     require_quit()
     save(PROFILE, before, pairing(ip, pin, key))
@@ -189,6 +190,7 @@ def main() -> None:
     parser.add_argument("ip", type=ipaddress.IPv4Address)
     parser.add_argument("tls")
     parser.add_argument("ssh", nargs="?")
+    parser.add_argument("--identity-public", type=Path)
     args = parser.parse_args()
     ip, pin = str(args.ip), args.tls.upper()
     require(sys.platform == "darwin" and args.ip in ipaddress.ip_network("100.64.0.0/10"),
@@ -201,7 +203,7 @@ def main() -> None:
     require(PROFILE.is_file() and not PROFILE.is_symlink(), "Initialize Desktop first and check the settings path.")
     require_peer(json.loads(capture("tailscale", "status", "--json")), ip)
     if args.mode == "pair":
-        install(ip, pin, args.ssh)
+        install(ip, pin, args.ssh, args.identity_public)
     verify(PROFILE, ip, pin)
 
 

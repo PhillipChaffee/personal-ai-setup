@@ -21,9 +21,20 @@ ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills/setup-hetzner-brain/scripts"
 MODULE = ROOT / "terraform/hetzner"
 sys.path.insert(0, str(SKILL))
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    import netboot_runtime
+    try:
+        netboot_runtime.main(direct=ROOT)
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        sys.exit("Could not verify the pinned runtime or original run directory.")
+
 import autoinstall  # noqa: E402
 import hetzner  # noqa: E402
+import mac_prompt  # noqa: E402
+import netboot_postboot as postboot  # noqa: E402
 import netboot_recovery as recovery  # noqa: E402
+import netboot_runtime as runtime  # noqa: E402
 
 Json = dict[str, Any]
 Inventory = dict[str, list[Json]]
@@ -43,9 +54,10 @@ def binding(run_id: str) -> str:
 
 
 def check_project(ledger: Json) -> None:
-    require(ledger["method"] == "terraform-netboot"
-            and hmac.compare_digest(ledger["project_binding"], binding(ledger["run_id"])),
-            "The recorded method or token-bound project differs.")
+    require(ledger.get("method") == "terraform-netboot",
+            "Use optical recovery for an optical ledger. Check the original provisioning method.")
+    require(hmac.compare_digest(ledger["project_binding"], binding(ledger["run_id"])),
+            "The recorded token-bound project differs.")
 
 
 def inventory() -> Inventory:
@@ -155,6 +167,9 @@ def reconcile(ledger: Json, live: Inventory, state: dict[str, int]) -> dict[str,
             missing[address] = int(obj["id"])
 
     vm = owned.get("server")
+    ledger["power"] = vm.get("status") if vm else None
+    if not retiring and ledger["power"] == "off" and ledger["stage"] in postboot.VERIFIED:
+        ledger["stage"] = "unlock-required"
     if "firewall" in owned:
         fw = owned["firewall"]
         attached = [(entry["type"], (entry.get("server") or {}).get("id")) for entry in fw["applied_to"]]
@@ -309,6 +324,7 @@ def prepare(run: Path, args: argparse.Namespace) -> Json:
     run_id = args.run_id or secrets.token_hex(12)
     require(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?", run_id), "Invalid run ID.")
     identity = args.identity.absolute()
+    revision = runtime.git(ROOT, "rev-parse", "HEAD")
     scope = binding(run_id)
     recovery.preflight(identity, args.recipient)
     os.environ["BRAIN_SSH_PUB"] = str(args.ssh_public_key.absolute())
@@ -325,7 +341,7 @@ def prepare(run: Path, args: argparse.Namespace) -> Json:
     require(0 < len(seed) <= 32768, "Rendered user data exceeds the byte limit.")
     live = inventory()
     ledger = dict(module_sha256={name: digest((MODULE / name).read_bytes()) for name in MODULE_FILES},
-                  method="terraform-netboot", project=args.project, project_binding=scope, run_id=run_id,
+                  method="terraform-netboot", runtime_rev=revision, project=args.project, project_binding=scope, run_id=run_id,
                   stage="prepared", write_pending=None, initial_inventory=snapshot(live),
                   recipient=args.recipient, identity_file=str(identity), server_type="cpx42", location="hel1",
                   owner_ssh_public_key=public, seed_sha256=digest(seed))
@@ -418,13 +434,17 @@ def review(run: Path, ledger: Json, ids: dict[str, int], destroy: bool) -> Json:
 
 
 def operate(action: str, args: argparse.Namespace, run: Path, ledger: Json) -> None:
+    revision = runtime.git(ROOT, "rev-parse", "HEAD")
+    require(ledger.get("runtime_rev", revision) == revision, "Select the recorded runtime revision.")
     check_project(ledger)
     setup_module(run, ledger)
+    ledger["runtime_rev"] = revision
     selecting = action == "plan" or (action == "destroy" and not args.approve)
     ids = inspect_run(run, ledger, selecting or action == "status")
     if action == "status":
         print(json.dumps({key: ledger.get(key) for key in ("project", "run_id", "stage", "write_pending",
-              "server_id", "firewall_id", "ssh_key_id", "ipv4_id", "ipv6_id", "ipv4", "ipv6_network")}, indent=2))
+              "server_id", "firewall_id", "ssh_key_id", "ipv4_id", "ipv6_id", "ipv4", "ipv6_network",
+              "method", "power", "runtime_rev", "boot_id", "tailnet_ip", "ssh_pin", "tls_pin")}, indent=2))
         return
     require(ledger["stage"] != "destroyed", "This run was retired. Select a fresh run.")
     destroy = action == "destroy"
@@ -432,6 +452,10 @@ def operate(action: str, args: argparse.Namespace, run: Path, ledger: Json) -> N
     pending = ledger.get("write_pending")
     require(not pending or (pending == "destroy" and destroy),
             "A cloud write is unresolved. Use status to verify IDs before another operation.")
+    if action == "resume":
+        require(set(ids) == set(ADDRESSES.values()), "Reconcile the original server and all resource IDs first.")
+        postboot.postboot(run, ledger, args)
+        return
     if not destroy and ADDRESSES["server"] not in ids:
         recovery.preflight(Path(ledger["identity_file"]), ledger["recipient"])
     if destroy:
@@ -476,9 +500,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, epilog="Use an explicit HCLOUD_TOKEN. "
         "Choose a persistent private RUN_DIR outside Git. Review one saved plan before authorizing its code.")
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("plan", "apply", "status", "destroy"):
+    for action in ("plan", "apply", "status", "destroy", "resume"):
         cmd = commands.add_parser(action)
         cmd.add_argument("run_dir", type=Path)
+        if action == "resume":
+            cmd.add_argument("--step", choices=postboot.STEPS, required=True)
+            cmd.add_argument("--ip", help="Tailscale IPv4 shown on the authenticated server console")
+            cmd.add_argument("--ssh-pin", help="Ed25519 SHA256 fingerprint shown on the same console")
         if action in ("apply", "destroy"):
             cmd.add_argument("--approve", required=action == "apply",
                              help="code of the reviewed purchase or destruction plan; obtain owner consent first")
@@ -512,9 +540,12 @@ def main() -> None:
                     "Select an empty private directory for the first plan.")
             ledger = prepare(run, args)
         operate(args.action, args, run, ledger)
+    if args.action == "resume" and args.step == "recover":
+        require(sys.platform == "darwin", "Use the owner's foreground Mac for the recovery handoff.")
+        recovery.launch_recovery(run, ledger["server_id"], mac_prompt.launch)
 
 
-if __name__ == "__main__":
+def cli() -> None:
     try:
         main()
     except (OSError, ValueError, InvalidOperation, KeyError, TypeError, subprocess.SubprocessError):

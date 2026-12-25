@@ -164,5 +164,14 @@ class Desktop(unittest.TestCase):
         self.assertEqual(argv[3:5], [self.ip, "test-pin"])
         self.assertNotIn("synthetic-ubuntu", repr(argv))
         self.assertNotIn(self.key, out.getvalue())
+
+    def test_dedicated_pairing_key_uses_the_selected_agent_identity(self):
+        public = self.profile.with_name("owner-ssh.pub")
+        good = subprocess.CompletedProcess([], 0, ("GOOSE_SERVER__SECRET_KEY=" + self.key + "\n").encode(), b"")
+        with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+                patch("getpass.getpass", return_value="synthetic-ubuntu"), patch("subprocess.run", return_value=good) as remote:
+            self.assertEqual(self.d.private_key(self.ip, "test-pin", public), self.key)
+        argv = remote.call_args.args[0]
+        self.assertEqual(argv[3:7], ["--identity-public", str(public), self.ip, "test-pin"])
         self.assertEqual(remote.call_args.kwargs["input"], b"synthetic-ubuntu\n")
         self.assertTrue(remote.call_args.kwargs["capture_output"])

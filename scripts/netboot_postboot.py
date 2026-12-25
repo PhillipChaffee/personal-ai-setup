@@ -1,0 +1,215 @@
+"""Unlock and verify one Terraform brain through its owner console and pinned SSH."""
+import argparse
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+from typing import Any
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills/setup-hetzner-brain/scripts"
+sys.path.insert(0, str(SCRIPTS))
+import hetzner  # noqa: E402
+import installer_console  # noqa: E402
+import mac_desktop  # noqa: E402
+import mac_prompt  # noqa: E402
+import netboot_recovery as recovery  # noqa: E402
+
+Json = dict[str, Any]
+require = recovery.require
+STEPS = ("recover", "power-on", "unlock", "admin-password", "enroll", "verify-guest", "together", "desktop")
+VERIFIED = ("installed", "setup-verified", "desktop-verified")
+BOOTABLE = ("receipt-pending", "disk-approved", "unlock-required", *VERIFIED)
+SSH_PIN = r"SHA256:[A-Za-z0-9+/]{43}"
+
+
+def read_copies(run: Path, ledger: Json) -> Json:
+    identity = Path(ledger["identity_file"])
+    require(identity.is_absolute() and identity.is_file(), "The owner's recovery identity is unavailable.")
+    fingerprint = ledger["recovery_sha256"]
+    require(re.fullmatch("[0-9a-f]{64}", fingerprint), "Invalid recorded recovery fingerprint.")
+    primary = run / ("recovery-" + fingerprint + ".age")
+    backup = Path(ledger["backup_file"])
+    require(backup.is_absolute() and not backup.resolve().is_relative_to(run), "Select the recorded separate backup.")
+    cipher = recovery.private_read(primary, 4096)
+    binding = recovery.inventory_binding(ledger, ledger["disk_serial"], ledger["disk_bytes"])
+    require(hashlib.sha256(cipher).hexdigest() == fingerprint and
+            hashlib.sha256(recovery.OFFER + binding + cipher).hexdigest() == ledger["offer_sha256"],
+            "Recovery ciphertext or offer differs from the original receipt.")
+    payload = recovery.checked_payload(primary, identity, ledger, binding)
+    recovery.verify_copies(primary, backup, identity, cipher, payload)
+    return payload
+
+
+def reveal(run: Path, server: int, field: str) -> None:
+    require(sys.stdin.isatty() and sys.stdout.isatty() and os.tcgetpgrp(sys.stdin.fileno()) == os.getpgrp(),
+            "Use the owner's foreground private Terminal.")
+    ledger = recovery.load_ledger(run)
+    require(ledger.get("method") == "terraform-netboot" and ledger.get("server_id") == server
+            and ledger.get("stage") in BOOTABLE and ledger.get("write_pending") is None,
+            "Select the original active Terraform run.")
+    require(field in ("unlock", "admin-password"), "Unknown recovery field.")
+    unlocking = field == "unlock"
+    description = ("the encrypted-root passphrase prompt" if unlocking else "a brainadmin login or sudo prompt")
+    print(f"Open the authenticated console for server {server} in {ledger['project']}.")
+    print(f"Check that it displays {description}. Cancel on a shell, installer or unrecognized screen.")
+    require(input(f"Type SHOW {server} to read just the {field} value: ") == f"SHOW {server}", "Cancelled.")
+    payload = read_copies(run, ledger)
+    print("\x1b[?1049h", end="", flush=True)
+    try:
+        print(payload["luks_password" if unlocking else "admin_password"])
+        input("Type it only at the recognized private prompt. Press Return here to finish. ")
+    finally:
+        print("\x1b[2J\x1b[?1049l", end="", flush=True)
+
+
+def endpoint(args: argparse.Namespace, ledger: Json) -> tuple[str, str]:
+    ip, pin = args.ip or ledger.get("tailnet_ip"), args.ssh_pin or ledger.get("ssh_pin")
+    require(ip and pin and re.fullmatch(SSH_PIN, pin),
+            "Supply --ip and --ssh-pin observed on this server's authenticated console.")
+    address = ipaddress.IPv4Address(ip)
+    require(address in ipaddress.ip_network("100.64.0.0/10") and str(address) == ip
+            and ledger.get("tailnet_ip", ip) == ip and ledger.get("ssh_pin", pin) == pin,
+            "Tailnet address or SSH fingerprint differs from the console-bound endpoint.")
+    return str(address), str(pin)
+
+
+def ssh(ip: str, pin: str, public: Path, command: str, password: str) -> str:
+    env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "SSH_AUTH_SOCK", "LANG")}
+    result = subprocess.run([sys.executable, "-IB", str(SCRIPTS / "mac_ssh.py"), "--identity-public", str(public), ip, pin,
+                             "sudo -kS -p '' " + command], input=password + "\n", capture_output=True,
+                            text=True, env=env, timeout=120)
+    require(result.returncode == 0, "Pinned SSH, administrator login or guest check failed. Inspect the private console.")
+    return result.stdout
+
+
+def prove(ledger: Json, facts: Json, ip: str) -> None:
+    marker = {k: ledger[k] for k in ("run_id", "server_id", "disk_serial", "disk_bytes")}
+    require(facts["marker"] == marker and all(type(facts["marker"][k]) is type(v) for k, v in marker.items())
+            and facts["instance"] == facts["dmi"] == str(ledger["server_id"])
+            and (facts["os"], facts["version"], facts["arch"], facts["hostname"]) ==
+                ("ubuntu", "24.04", "x86_64", "ai-brain")
+            and facts["ip"] == ip and facts["ssh_listeners"] == [ip + ":22"] and facts["storage"] is True and re.fullmatch(
+                r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", facts["boot_id"]),
+            "The observed Ubuntu guest, storage check or installed identity differs.")
+    tree = facts["root"]
+    for kind in ("lvm", "crypt", "part"):
+        require(isinstance(tree, list) and len(tree) == 1 and tree[0]["type"] == kind, "Unexpected root ancestry.")
+        tree = tree[0].get("children")
+    require(isinstance(tree, list) and len(tree) == 1 and tree[0]["type"] == "disk"
+            and not tree[0].get("children") and tree[0]["serial"] == marker["disk_serial"]
+            and type(tree[0]["size"]) is int and tree[0]["size"] == marker["disk_bytes"],
+            "The mounted root is on a different physical disk.")
+
+
+def record_guest(run: Path, ledger: Json, ip: str, pin: str, public: Path, password: str) -> Json:
+    collector = Path(__file__).with_name("netboot_guest.py").read_text()
+    facts = json.loads(ssh(ip, pin, public, "python3 -I -c " + shlex.quote(collector), password))
+    prove(ledger, facts, ip)
+    if ledger.get("boot_id") != facts["boot_id"] or ledger["stage"] not in VERIFIED:
+        ledger["stage"] = "installed"
+    ledger.update(boot_id=facts["boot_id"], tailnet_ip=ip, ssh_pin=pin)
+    recovery.write_ledger(run, ledger)
+    return dict(facts)
+
+
+SETUP_GUARD = """set -eu
+case "$(systemctl show -p ActiveState --value brain-setup.service)" in inactive|failed) ;; *) exit 1;; esac
+if pgrep -f '^(/usr/bin/|/bin/)?bash /opt/brain-setup/scripts/first-boot[.]sh' >/dev/null; then exit 1; fi
+exec bash /opt/brain-setup/scripts/first-boot.sh"""
+
+CHECK_SETUP = """set -eu
+test -f /opt/brain-setup/.complete
+cd /opt/brain-setup/scripts
+systemctl is-active --quiet brain-ssh
+systemctl is-active --quiet goose-serve
+bash check-together.sh --check-config >&2
+bash check-brain.sh >&2
+cat /proc/sys/kernel/random/boot_id
+ss -H -ltn '( sport = :22 or sport = :3284 )' | awk '{print $4}'
+openssl x509 -in /data/goose/config/tls/server.pem -noout -fingerprint -sha256"""
+
+
+def verify_setup(ip: str, pin: str, public: Path, password: str, boot_id: str) -> str:
+    lines = ssh(ip, pin, public, "bash -c " + shlex.quote(CHECK_SETUP), password).splitlines()
+    require(lines and lines[0] == boot_id, "Guest boot changed during setup. Verify the current boot.")
+    require(len(lines) == 4 and sorted(lines[1:-1]) == [ip + ":22", ip + ":3284"],
+            "Check both private listeners before pairing.")
+    tls = lines[-1].partition("=")[2].upper()
+    require(re.fullmatch(r"(?:[A-F0-9]{2}:){31}[A-F0-9]{2}", tls), "Invalid installed Goose certificate.")
+    return tls
+
+
+def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
+    step, server = args.step, ledger["server_id"]
+    if step == "recover":
+        recovery.check_scope(ledger, server)
+        require(ledger.get("power") == "running", "Wait for the running installer.")
+        return
+    require(ledger["stage"] in BOOTABLE, "Confirm the recovery copies and disk before post-install resume.")
+    if step == "power-on":
+        read_copies(run, ledger)
+        if ledger.get("power") == "off":
+            hetzner.hcloud("server", "poweron", server, action=True)
+            print(f"Power-on requested for server {server}. Recheck status and its private console.")
+        else:
+            require(ledger.get("power") == "running", "Wait for a settled server power state.")
+            print(f"Server {server} is already running. Inspect its private console.")
+        return
+    require(ledger.get("power") == "running", "Wait for the running server. Inspect status before power-on.")
+    if step in ("unlock", "admin-password"):
+        read_copies(run, ledger)
+        if sys.platform == "linux":
+            reveal(run, server, step)
+        else:
+            require(sys.platform == "darwin", "Use the owner's Mac or Linux Terminal.")
+            mac_prompt.launch([sys.executable, "-IB", str(Path(__file__).resolve()), str(run), str(server), step])
+        return
+    if step == "enroll":
+        require(sys.platform == "darwin", "Authorize the console's ai-brain enrollment link privately on Linux.")
+        read_copies(run, ledger)
+        installer_console.private(hetzner.hcloud("server", "request-console", server), "enroll")
+        return
+    ip, pin = endpoint(args, ledger)
+    password = read_copies(run, ledger)["admin_password"]
+    public = run / "owner-ssh.pub"
+    recovery.save_copy(public, (ledger["owner_ssh_public_key"] + "\n").encode())
+    facts = record_guest(run, ledger, ip, pin, public, password)
+    if step == "verify-guest":
+        print(f"Verified installed Ubuntu and encrypted root on server {server} for boot {facts['boot_id']}.")
+        return
+    require(sys.platform == "darwin", "Use the Linux/manual setup and pairing instructions.")
+    if step == "together" and not facts["complete"]:
+        require(facts["setup"] in ("inactive", "failed"),
+                "The original first-boot service is still active. Finish or exit its private prompt.")
+        cmd = "sudo flock -n /run/brain-netboot-setup.lock bash -c " + shlex.quote(SETUP_GUARD)
+        mac_prompt.launch([sys.executable, "-IB", str(SCRIPTS / "mac_ssh.py"), "--identity-public", str(public),
+                           "--tty", ip, pin, cmd])
+    tls = verify_setup(ip, pin, public, password, facts["boot_id"])
+    require(ledger.get("tls_pin", tls) == tls, "The installed TLS fingerprint changed. Preserve the pairing.")
+    ledger["tls_pin"] = tls
+    if ledger["stage"] != "desktop-verified":
+        ledger["stage"] = "setup-verified"
+    recovery.write_ledger(run, ledger)
+    if step == "desktop":
+        profile = mac_desktop.PROFILE
+        require(profile.is_file() and not profile.is_symlink(), "Initialize Desktop and inspect its settings.")
+        if not any(mac_desktop.profile(profile.read_bytes()).get("externalGoosed", {}).values()):
+            mac_prompt.main(["connect", ip, pin, tls, "--identity-public", str(public)])
+        subprocess.run([sys.executable, "-IB", str(SCRIPTS / "mac_desktop.py"), "verify", ip, tls],
+                       check=True, env={k: v for k, v in os.environ.items() if k not in ("HCLOUD_TOKEN", "HCLOUD_CONTEXT")})
+        ledger["stage"] = "desktop-verified"
+        recovery.write_ledger(run, ledger)
+    print(f"Run {ledger['run_id']}, server {server}, {ledger['stage']}. No model request made.")
+
+
+if __name__ == "__main__":
+    try:
+        require(len(sys.argv) == 4, "Use the private unlock or admin-password step.")
+        reveal(Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3])
+    except (EOFError, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        sys.exit("Private recovery display interrupted.")
