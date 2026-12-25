@@ -98,10 +98,12 @@ def make_seed(case, media, result):
     config["ssh_genkeytypes"] = []
     bootcmd = shlex.join(config["runcmd"][0])
     config["runcmd"] = [["bash", "-ec", r'''
-exec >/dev/ttyS0 2>&1
-trap 'echo QEMU-FAILED-Debian; poweroff -f' ERR
 . /etc/os-release
 [[ $ID == debian ]] || exit 0
+# agetty hangs up prior writers when it takes ownership of the serial test log.
+systemctl mask --runtime --now serial-getty@ttyS0.service
+exec >/dev/ttyS0 2>&1
+trap 'echo QEMU-FAILED-Debian; poweroff -f' ERR
 cd /run/brain-lab
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
     -keyout server.key -out server.crt -subj /CN=releases.ubuntu.com \
