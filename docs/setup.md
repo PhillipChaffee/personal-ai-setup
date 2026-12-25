@@ -6,6 +6,8 @@ For a fresh x86-64 Hetzner server, start with the [setup skill](../skills/setup-
 
 If the brain is already installed, skip installation. Go to [recovery](security.md#after-a-reboot) or [optional coding](coding-agents.md). The numbered steps below cover a fresh manual install.
 
+The powered-off optical install is the default. For an explicitly selected fresh CPX42 in Helsinki, the experimental [Terraform network-boot guide](../skills/setup-hetzner-brain/references/netboot.md) covers installation, recovery and private Desktop pairing. For an interrupted Terraform run, start there with your original private run directory. Keep its Terraform state and both encrypted recovery copies. Live A1–A5 and trial teardown are required before changing the default.
+
 ## 1. Prepare your Mac
 
 1. Sign in to Tailscale. Enable MagicDNS and limit access to the brain to your own devices in the tailnet policy.

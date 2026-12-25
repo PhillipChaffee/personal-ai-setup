@@ -330,6 +330,28 @@ class Cloud(SkillTest):
 
 
 class Delivery(SkillTest):
+    def test_shipped_portable_pin_starts_the_real_runtime_offline(self):
+        skill = self.dir / "installed"
+        shutil.copytree(SKILL, skill)
+        launcher = skill / "scripts/netboot_runtime.py"
+        self.assertTrue((skill / "runtime.rev").is_file(), "Portable release is missing its runtime pin")
+        pin = (skill / "runtime.rev").read_text().strip()
+        self.assertRegex(pin, r"^[0-9a-f]{40}$")
+        self.env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file")
+        checkout = self.dir / "runtime"
+        for args in (("init", "--quiet", str(checkout)),
+                     ("-C", str(checkout), "fetch", "--quiet", "--depth=1", str(ROOT), pin),
+                     ("-C", str(checkout), "checkout", "--quiet", "--detach", pin)):
+            code, output = self.run_cli("git", *args)
+            self.assertEqual(code, 0, output)
+        # Running the actual lifecycle parser checks the entire pinned import tree
+        # before any credentials, Terraform provider, console or network are needed.
+        code, output = self.run_cli(sys.executable, "-IB", launcher, "--checkout", checkout,
+                                    "resume", self.dir / "run", "--help")
+        self.assertEqual(code, 0, output)
+        for step in ("power-on", "unlock", "verify-guest", "together", "desktop"):
+            self.assertIn(step, output)
+
     def test_portable_bundle_contains_only_reviewed_files(self):
         bundle = SKILL / "assets/brain-v1.tar.gz"
         self.assertTrue(bundle.is_file(), "A clean copy has no server archive")

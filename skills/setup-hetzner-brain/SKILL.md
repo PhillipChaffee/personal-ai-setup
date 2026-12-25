@@ -1,6 +1,6 @@
 ---
 name: setup-hetzner-brain
-description: Use when someone wants a private Goose brain on Hetzner Cloud from a Mac or Linux host, needs to resume an encrypted Ubuntu install, sees the language menu despite Hetzner user data, or cannot reconnect Goose Desktop over Tailscale.
+description: Use when someone wants a private Goose brain on Hetzner Cloud from a Mac or Linux host, needs to resume a Terraform network boot or encrypted optical install, sees a pending recovery receipt, or cannot reconnect Goose Desktop over Tailscale.
 ---
 
 # Set up a Hetzner brain
@@ -9,7 +9,15 @@ Use the owner's authorized Mac or trusted Linux host. Keep the brain private beh
 
 Work from this skill directory. Guide one private action at a time. Never ask for credentials, sign-in URLs, console screenshots or raw logs in chat. Disable tracing and console recording.
 
-## Before spending
+## Choose the original installation method
+
+For an interrupted run, find the original private run directory and provisioning method first. A server visible in Hetzner can belong to another run. If the ledger or Terraform state is missing, recover the owner's private records and reconcile ownership before any write.
+
+- **Terraform netboot or a pending recovery QR receipt.** Use [Terraform netboot and recovery](references/netboot.md), including for a separately installed skill. Start with the pinned launcher and `status` on the original run. A closed approval window leaves the receipt outcome unresolved. Keep both encrypted copies.
+- **Optical install.** Continue below using the recorded `brain-install` label and IDs. Keep the [Linux/manual console route](references/console.md) available.
+- **Fresh server.** The powered-off optical route below is the default. The owner can explicitly select the [experimental Terraform route](references/netboot.md) for a fresh CPX42 in Helsinki. Its Debian guest starts during creation. Live Desktop qualification and teardown are release gates.
+
+## Before spending on an optical install
 
 Follow [CLI access](references/cli.md) to select one project and a public key, check Tailscale and prepare Python. Confirm the owner has web console access, a recovery plan and a funded Together account. Check that existing tailnet grants limit TCP 22 and 3284 to authorized devices. Leave shared policies unchanged.
 
