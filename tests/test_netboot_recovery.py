@@ -388,6 +388,9 @@ class Recovery(unittest.TestCase):
                                   (guest, "show"), (guest, "Session")):
                 mock = scope.enter_context(patch.object(target, value))
                 ops.attach_mock(mock, value)
+            scope.enter_context(patch.object(guest.tempfile, "TemporaryDirectory",
+                                             return_value=contextlib.nullcontext(str(self.root))))
+            scope.enter_context(patch.object(guest, "console_font", return_value=contextlib.nullcontext()))
             ops.read_text.side_effect = active
             ops.open.return_value = 22
             ops.Session.return_value.inventory = DISK
@@ -397,6 +400,7 @@ class Recovery(unittest.TestCase):
             ops.tcsetattr.side_effect = [None, OSError("termios restore failed")]
             with self.assertRaises((ValueError, OSError)):
                 guest.authorize(*DISK, self.recipient, lambda: DISK)
+        ops.show.assert_called_once()
         cleanup = [call for call in ops.mock_calls if call[0] in ("ioctl", "close")]
         self.assertEqual([(call[0],call[1]) for call in cleanup[-3:]],
                          [("ioctl",(22,0x560C)), ("ioctl",(22,0x5606,1)), ("close",(22,))])

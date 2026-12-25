@@ -22,6 +22,8 @@ def render(base_profile: Path, run_id: str, recipient: str) -> bytes:
         raise ValueError("Invalid run ID.")
     if not re.fullmatch(r"age1[023456789acdefghjklmnpqrstuvwxyz]{58}", recipient):
         raise ValueError("Expected a public age recipient.")
+    if base_profile.stat().st_size > 32768:
+        raise ValueError("Base profile exceeds 32768 bytes.")
     header, raw = base_profile.read_text().split("\n", 1)
     if header != "#cloud-config":
         raise ValueError("Expected the exported public base profile.")
@@ -31,7 +33,8 @@ def render(base_profile: Path, run_id: str, recipient: str) -> bytes:
                  "digest": release["iso_sha256"], "bytes": release["iso_bytes"], "signer": release["signer"]}
     release_sh = "".join(f"{key}={shlex.quote(str(value))}\n" for key, value in variables.items())
     files = [asset(name, (ASSETS / name).read_bytes(), mode) for name, mode in
-             (("bootstrap.sh", "0700"), ("ram-iso.sh", "0700"), ("ubuntu-cdimage-2012.gpg", "0600"))]
+             (("installer.py", "0600"), ("bootstrap.sh", "0700"), ("ram-iso.sh", "0700"), ("ubuntu-cdimage-2012.gpg", "0600"))]
+    files.append(asset("late-commands.json", json.dumps(base["late-commands"], separators=(",", ":")).encode(), "0600"))
     files.append(asset("release", release_sh.encode(), "0600"))
     files.append(asset("recipient", (recipient + "\n").encode(), "0600"))
     boot = f"{GUEST}/bootstrap.sh"
@@ -39,8 +42,8 @@ def render(base_profile: Path, run_id: str, recipient: str) -> bytes:
                 'if [ "$ID" = debian ] && [ "$VERSION_CODENAME" = trixie ]; then\n'
                 f'    exec bash {boot} stage "$1"\nfi')
     live = {"version": 1, "refresh-installer": {"update": False}, "interactive-sections": ["*"],
-            "ssh": base["ssh"], "late-commands": base["late-commands"],
-            "early-commands": [["bash", boot, "source-released", run_id], ["false"]]}
+            "ssh": base["ssh"],
+            "early-commands": [["bash", boot, "source-released", run_id], ["/usr/bin/python3", f"{GUEST}/installer.py", "prepare", run_id]]}
     if "apt" in base:
         live["apt"] = base["apt"]
     seed = {"write_files": files, "runcmd": [["sh", "-ec", dispatch, "brain-netboot", run_id]], "autoinstall": live}

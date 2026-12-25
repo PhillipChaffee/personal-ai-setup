@@ -1,6 +1,6 @@
 """Live Ubuntu installer. The recovery gate runs in RAM before any storage action."""
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
 import hmac
@@ -8,12 +8,21 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import secrets
+import shutil
+import stat
 import subprocess
+import sys
+import tempfile
 import termios
 import time
+from typing import Any, NamedTuple
 
 
+ASSETS = Path("/run/brain-netboot")
+PRIVATE = Path("/run/brain-install-private")
+CONFIG = Path("/autoinstall.yaml")
 Inventory = tuple[str, int, str, int]
 OFFER = b"BRAIN-NETBOOT/1 "
 ACK = b"BRAIN-ACCEPTED/1 "
@@ -93,6 +102,18 @@ def configure_receipt_input(fd: int) -> None:
     termios.tcsetattr(fd, termios.TCSAFLUSH, hidden)
 
 
+@contextmanager
+def console_font(directory: Path) -> Iterator[None]:
+    saved = directory / "original.psf"
+    command = ["setfont", "-C", "/dev/tty8"]
+    try:
+        subprocess.run([*command, "-O", str(saved), "/usr/share/consolefonts/CyrKoi-Fixed16.psf.gz"], check=True)
+        yield
+    finally:
+        if saved.is_file():
+            subprocess.run([*command, str(saved)], check=True)
+
+
 def authorize(run_id: str, server_id: int, disk_serial: str, disk_bytes: int,
               recipient: str, recheck: Callable[[], Inventory]) -> tuple[str, str]:
     """Return the two confidential credentials only to the caller in installer RAM."""
@@ -118,6 +139,8 @@ def authorize(run_id: str, server_id: int, disk_serial: str, disk_bytes: int,
         cleanup.callback(os.write, fd, b"\033[0m\033[2J\033[H\033[?25h")
         if active.read_text().strip() != "tty8":
             raise SystemExit("The recovery console changed.")
+        fontdir = cleanup.enter_context(tempfile.TemporaryDirectory(dir="/run"))
+        cleanup.enter_context(console_font(Path(fontdir)))
         show(fd, session.offer)
         response = os.read(fd, 128).rstrip(b"\n")
         if not re.fullmatch(b"[0-9a-f]{40}", response):
@@ -127,3 +150,262 @@ def authorize(run_id: str, server_id: int, disk_serial: str, disk_bytes: int,
         show(fd, session.ack)
         time.sleep(12)  # Allow the Mac to observe acceptance before restoring the installer.
         return credentials
+
+
+def require(condition: object, reason: str) -> None:
+    if not condition:
+        raise SystemExit(reason)
+
+
+def output(*args: str) -> str:
+    return subprocess.check_output(args, text=True).strip()
+
+
+def layout_marker(disk: str) -> str:
+    table = json.loads(output("sfdisk", "--json", disk))["partitiontable"]
+    require(table["label"] == "gpt", "Unrecognized Debian bootstrap partitions.")
+    partitions = []
+    for part in table["partitions"]:
+        slot = re.fullmatch(re.escape(disk) + r"p?([1-9][0-9]*)", part["node"])
+        if not slot:
+            raise SystemExit("Unrecognized Debian partition node.")
+        partitions.append((int(slot[1]), part["start"], part["size"], part["type"].lower(), part["uuid"].lower()))
+    return json.dumps([output("lsblk", "-ndo", "SERIAL", disk), int(output("blockdev", "--getsize64", disk)),
+                       table["id"].lower(), table["sectorsize"], sorted(partitions)], separators=(",", ":"))
+
+
+# Partition numbers, GPT type GUIDs and filesystem signatures in Debian's
+# pinned amd64 genericcloud image. Unknown provider layouts require inspection.
+DEBIAN = {
+    1: ("4f68bce3-e8cd-4db1-96e7-fbcaf984b709", "ext4"),
+    14: ("21686148-6449-6e6f-744e-656564454649", None),
+    15: ("c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "vfat"),
+}
+
+
+def bootstrap_disk(devices: list[dict[str, Any]], source_uuid: str) -> dict[str, Any]:
+    require(len(devices) == 1 and devices[0]["type"] == "disk", "Expected exactly one system disk.")
+    disk = devices[0]
+    require(re.fullmatch(r"[0-9A-Za-z_.:-]{1,128}", disk["serial"] or "") and disk["size"] > 0,
+            "Expected an identifiable system disk.")
+    parts = disk.get("children", [])
+    require(not any(node["ro"] or any(node["mountpoints"]) for node in [disk, *parts]),
+            "System disk is mounted or read-only.")
+    require(disk["pttype"] == "gpt" and not disk["fstype"] and len(parts) == len(DEBIAN) and
+            {part["partn"] for part in parts} == DEBIAN.keys() and
+            all(part["type"] == "part" and not part.get("children") and
+                (part["parttype"], part["fstype"]) == DEBIAN[part["partn"]] and
+                (part["partn"] != 1 or part["uuid"] == source_uuid) for part in parts),
+            "Unrecognized Debian bootstrap partitions.")
+    return disk
+
+
+def live_snap(loop: dict[str, Any]) -> bool:
+    path = Path(loop["back-file"])
+    match = re.fullmatch(r"/var/lib/snapd/snaps/(snapd|core22|subiquity)_([0-9]+)\.snap", str(path))
+    if not match or not loop["ro"] or not loop["back-maj:min"].startswith("0:"):
+        return False
+    # Overlay file inodes can report an anonymous st_dev distinct from the
+    # root mount. Match the kernel's actual backing inode and device.
+    entry = path.stat()
+    return (stat.S_ISREG(entry.st_mode) and entry.st_ino == int(loop["back-ino"]) and
+            f"{os.major(entry.st_dev)}:{os.minor(entry.st_dev)}" == loop["back-maj:min"] and
+            output("findmnt", "-nro", "TARGET,FSTYPE", "-T", str(path)).split() == ["/", "overlay"] and
+            output("findmnt", "-nro", "SOURCE,FSTYPE", "-M", f"/snap/{match[1]}/{match[2]}").split() ==
+            [loop["name"], "squashfs"])
+
+
+def empty_optical(device: dict[str, Any]) -> bool:
+    if device["type"] != "rom" or not (device["ro"] and device["rm"]):
+        return False
+    fd = os.open(device["path"], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    try:
+        # CDROM_DRIVE_STATUS(CDSL_CURRENT) must return CDS_NO_DISC, even for
+        # virtual empty trays that advertise a nonzero capacity in sysfs.
+        return fcntl.ioctl(fd, 0x5326, 0x7fffffff) == 1
+    finally:
+        os.close(fd)
+
+
+def physical_devices() -> list[dict[str, Any]]:
+    cols = "NAME,PATH,TYPE,SIZE,SERIAL,RO,RM,MOUNTPOINTS,FSTYPE,UUID,PARTTYPE,PTTYPE,MAJ:MIN"
+    devices: list[dict[str, Any]] = json.loads(output("lsblk", "-bJo", cols))["blockdevices"]
+    loops = {d["path"]: d["maj:min"] for d in devices if d["type"] == "loop"}
+    backing = json.loads(output("losetup", "-lJO", "NAME,BACK-MAJ:MIN,BACK-INO,BACK-FILE,RO"))["loopdevices"]
+    require(set(loops) == {row["name"] for row in backing} and all(row["ro"] for row in backing),
+            "Unknown or writable loop device.")
+    ram = {output("findmnt", "-nro", "MAJ:MIN", "-M", "/run/brain-media")}
+    pending = [(loops[row["name"]], row["back-maj:min"]) for row in backing if not live_snap(row)]
+    while pending:
+        ready = {device for device, source in pending if source in ram}
+        require(ready, "Installer loop device is not RAM-backed.")
+        ram.update(ready)
+        pending = [(device, source) for device, source in pending if device not in ready]
+    physical = [d for d in devices if d["type"] != "loop" and not empty_optical(d)]
+    for disk in physical:
+        for part in disk.get("children", []):
+            number = Path("/sys/dev/block") / part["maj:min"] / "partition"
+            part["partn"] = int(number.read_text()) if number.is_file() else None
+    return physical
+
+
+class Target(NamedTuple):
+    inventory: Inventory
+    disk: str
+    udev_serial: str
+    root: str
+    major_minor: str
+    source_uuid: str
+
+
+def discover(run_id: str, recipient: str) -> Target:
+    source = [arg.removeprefix("brain.source=") for arg in Path("/proc/cmdline").read_text().split() if arg.startswith("brain.source=")]
+    require(len(source) == 1 and re.fullmatch("[0-9a-f-]{36}", source[0]), "Missing bootstrap UUID.")
+    instance = Path("/var/lib/cloud/data/instance-id").read_text().strip()
+    require(re.fullmatch("[1-9][0-9]*", instance) and instance == Path("/sys/class/dmi/id/product_serial").read_text().strip(),
+            "Metadata and hardware instance IDs differ.")
+    require(recipient == (ASSETS / "recipient").read_text().strip(), "Recovery recipient changed.")
+    subprocess.run(["udevadm", "settle"], check=True)
+    disk = bootstrap_disk(physical_devices(), source[0])
+    root = next(p for p in disk["children"] if p["partn"] == 1)
+    require((Path("/dev/disk/by-uuid") / source[0]).resolve(strict=True) == Path(root["path"]),
+            "Bootstrap UUID resolved to a different device.")
+    for node in [disk, *disk["children"]]:
+        actual = set(output("wipefs", "--no-act", "--noheadings", "--output", "TYPE", node["path"]).split())
+        expected = {"gpt", "PMBR"} if node is disk else {node["fstype"]} if node["fstype"] else set()
+        require(actual == expected, "Unrecognized Debian bootstrap partitions.")
+    # Reopen the verified source read-only and check its run/instance/recipient
+    # markers, consumed GRUB entry, RAM media and whole-disk exclusive access.
+    subprocess.run(["bash", ASSETS / "bootstrap.sh", "source-released", run_id], check=True)
+    props = dict(line.split("=", 1) for line in
+                 output("udevadm", "info", "-q", "property", "-n", disk["path"]).splitlines())
+    serial = props.get("ID_SERIAL", "")
+    require(re.fullmatch(r"[0-9A-Za-z_.:-]{1,256}", serial) and
+            disk["serial"] in (serial, props.get("ID_SERIAL_SHORT")), "Unrecognized udev disk serial.")
+    binding = (run_id, int(instance), disk["serial"], disk["size"])
+    return Target(binding, disk["path"], serial, root["path"], root["maj:min"], source[0])
+
+
+def storage_config(path: str, serial: str, efi: bool) -> dict[str, list[dict[str, Any]]]:
+    actions: list[dict[str, Any]] = [
+        dict(id="disk", type="disk", match={"path": path, "serial": serial}, ptable="gpt",
+             wipe="superblock-recursive", grub_device=not efi),
+        dict(id="firmware", type="partition", device="disk", number=1, size="512M" if efi else "1M",
+             flag="boot" if efi else "bios_grub", grub_device=efi),
+        dict(id="boot", type="partition", device="disk", number=2, size="1536M"),
+        dict(id="data", type="partition", device="disk", number=3, size=-1),
+        dict(id="crypt", type="dm_crypt", volume="data", dm_name="brain-crypt", keyfile=str(PRIVATE / "luks")),
+        dict(id="vg", type="lvm_volgroup", name="brain-vg", devices=["crypt"]),
+        dict(id="root", type="lvm_partition", name="root", volgroup="vg", size=-1),
+    ]
+    filesystems = [("root", "ext4", "/"), ("boot", "ext4", "/boot")]
+    if efi:
+        filesystems.append(("firmware", "fat32", "/boot/efi"))
+    for volume, fstype, directory in filesystems:
+        actions.append(dict(type="format", id=volume + "-fs", volume=volume, fstype=fstype))
+        actions.append(dict(type="mount", id=volume + "-mount", device=volume + "-fs", path=directory))
+    return {"config": actions}
+
+
+def cleanup_private() -> None:
+    if PRIVATE.exists():
+        shutil.rmtree(PRIVATE)
+
+
+def consume_source(path: str, major_minor: str, source_uuid: str) -> None:
+    # The first authorized write invalidates only the disposable root's ext4
+    # signature. Even a failure before curtin starts cannot replay this boot.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        device = os.fstat(fd)
+        require(stat.S_ISBLK(device.st_mode) and
+                f"{os.major(device.st_rdev)}:{os.minor(device.st_rdev)}" == major_minor,
+                "Bootstrap device changed before partitioning.")
+        pinned = f"/proc/self/fd/{fd}"
+        probe = ["blkid", "-p", "-s", "UUID", "-o", "value", pinned]
+        require(subprocess.run(probe, check=True, pass_fds=(fd,), capture_output=True).stdout.strip().decode() == source_uuid,
+                "Bootstrap UUID changed before partitioning.")
+        subprocess.run(["wipefs", "--lock=yes", "--all", "--types", "ext4", pinned], check=True, pass_fds=(fd,), capture_output=True)
+        require(subprocess.run(probe, pass_fds=(fd,), capture_output=True).returncode == 2, "Disposal of bootstrap UUID failed.")
+    finally:
+        os.close(fd)
+
+
+def prepare(run_id: str) -> None:
+    import yaml
+
+    require(output("findmnt", "-nro", "FSTYPE", "-T", "/run") == "tmpfs" and
+            len(Path("/proc/swaps").read_text().splitlines()) == 1, "Expected unswapped installer RAM.")
+    recipient = (ASSETS / "recipient").read_text().strip()
+    initial = discover(run_id, recipient)
+
+    def recheck() -> Inventory:
+        require(discover(run_id, recipient) == initial, "Disk or instance changed.")
+        return initial.inventory
+
+    profile = yaml.safe_load(CONFIG.read_text())
+    del profile["interactive-sections"], profile["early-commands"]
+    profile.update(identity={"username": "brainadmin", "hostname": "ai-brain", "password": "!"},
+                   storage=storage_config(initial.disk, initial.udev_serial, Path("/sys/firmware/efi").is_dir()),
+                   shutdown="poweroff")
+    profile["late-commands"] = json.loads((ASSETS / "late-commands.json").read_bytes())
+    profile["late-commands"].append(["/usr/bin/python3", str(ASSETS / "installer.py"), "finish"])
+    profile["error-commands"] = [["/usr/bin/python3", str(ASSETS / "installer.py"), "cleanup"]]
+    final = CONFIG.with_suffix(".pending")
+    with final.open("x") as pending:
+        json.dump(profile, pending)
+
+    PRIVATE.mkdir(mode=0o700)
+    try:
+        install_recovery_tools()
+        luks, admin = authorize(*initial.inventory, recipient, recheck)
+        verifier = subprocess.run(["openssl", "passwd", "-6", "-stdin"], input=admin.encode() + b"\n",
+                                  capture_output=True, check=True).stdout
+        require(re.fullmatch(rb"\$6\$[^\s:]+\n", verifier), "Could not prepare administrator.")
+        (PRIVATE / "admin").write_bytes(verifier)
+        (PRIVATE / "luks").write_bytes(luks.encode())
+        (PRIVATE / "binding").write_text(json.dumps(dict(zip(
+            ("run_id", "server_id", "disk_serial", "disk_bytes"), initial.inventory, strict=True))))
+        recheck()
+        consume_source(initial.root, initial.major_minor, initial.source_uuid)
+        os.replace(final, CONFIG)
+    except BaseException:
+        cleanup_private()
+        raise
+
+
+def finish() -> None:
+    binding = json.loads((PRIVATE / "binding").read_text())
+    device = output("findmnt", "-nro", "MAJ:MIN", "-M", "/target")
+    tree = json.loads(output("lsblk", "-bsJo", "NAME,TYPE,SERIAL,SIZE", "/dev/block/" + device))["blockdevices"]
+    for kind in ("lvm", "crypt", "part"):
+        require(len(tree) == 1 and tree[0]["type"] == kind, "Unexpected installed root ancestry.")
+        tree = tree[0]["children"]
+    require(len(tree) == 1 and tree[0]["type"] == "disk" and tree[0]["serial"] == binding["disk_serial"] and
+            tree[0]["size"] == binding["disk_bytes"], "Installed root is on a different disk.")
+    crypttab = [row.split() for row in Path("/target/etc/crypttab").read_text().splitlines()
+                if row.strip() and not row.lstrip().startswith("#")]
+    require(len(crypttab) == 1 and crypttab[0][2] == "none", "Installed root will not prompt for its key.")
+    try:
+        subprocess.run(["chroot", "/target", "chpasswd", "--encrypted"],
+                       input=b"brainadmin:" + (PRIVATE / "admin").read_bytes(), capture_output=True, check=True)
+        with Path("/target/etc/brain-netboot.json").open("x") as marker:
+            json.dump(binding, marker)
+    finally:
+        cleanup_private()
+
+
+if __name__ == "__main__":
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    os.umask(0o077)
+    match sys.argv[1:]:
+        case ["layout-marker", disk]:
+            print(layout_marker(disk))
+        case ["prepare", run_id]:
+            prepare(run_id)
+        case ["finish"]:
+            finish()
+        case ["cleanup"]:
+            cleanup_private()
+        case _:
+            raise SystemExit("Unknown installer command.")

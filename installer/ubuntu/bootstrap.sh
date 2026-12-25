@@ -30,6 +30,10 @@ if [[ ${1:-} == source-released ]]; then
     [[ $(cat "$point$state/run-id") == "$run" ]]
     cmp "$point$state/instance-id" /var/lib/cloud/data/instance-id
     cmp "$point$state/recipient" "$assets/recipient"
+    if ! python3 "$assets/installer.py" layout-marker "$disk" | cmp -s - "$point$state/disk-layout"; then
+        echo 'Unrecognized Debian bootstrap partitions.' >&2
+        exit 1
+    fi
     saved=$(grub-editenv "$point/boot/grub/grubenv" list)
     if grep -q '^next_entry=.' <<< "$saved"; then exit 1; fi
     release_brain_source
@@ -54,7 +58,7 @@ run=$2
 [[ $(findmnt -nro FSTYPE -M /) == ext4 ]]
 uuid=$(findmnt -nro UUID -M /)
 [[ $uuid =~ ^[a-f0-9-]{36}$ && -b /dev/disk/by-uuid/$uuid ]]
-system_disk "/dev/disk/by-uuid/$uuid" >/dev/null
+disk=$(system_disk "/dev/disk/by-uuid/$uuid")
 [[ $(findmnt -nro TARGET -T /boot/grub) == / ]]
 (( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) * 1024 >= bytes + 3221225472 ))
 (( $(df -B1 --output=avail /var/lib | tail -1) >= bytes + 536870912 ))
@@ -64,6 +68,7 @@ cd "$state"
 printf '%s\n' "$run" > run-id
 cp /var/lib/cloud/data/instance-id instance-id
 cp "$assets/recipient" recipient
+python3 "$assets/installer.py" layout-marker "$disk" > disk-layout
 [[ -s instance-id ]]
 download() {
     curl -q -fSs --proto '=https' --proto-redir '=https' --location \

@@ -1,0 +1,351 @@
+"""Exercise the production renderer, signed Debian handoff, storage gate and installed root."""
+
+import hashlib
+from importlib import import_module
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import secrets
+import select
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+from disk import command, inspect, offline, partial, second_disk
+from machine import Machine, fonts, require, wait
+from provider import provider
+from observe import REASONS
+from scan import Finder, artifact
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(ROOT / "skills/setup-hetzner-brain/scripts"))
+installer_console = import_module("installer_console")
+owner = import_module("netboot_recovery")
+
+SIZE = 12 * 1024**3
+
+
+def prepare(directory):
+    env = {"PATH": os.environ["PATH"], "BRAIN_SSH_PUB": str(directory / "synthetic.pub")}
+    command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", directory / "synthetic", env=env)
+    command("age-keygen", "-o", directory / "synthetic.agekey", stderr=subprocess.DEVNULL, env=env)
+    recipient = subprocess.check_output(
+        ["age-keygen", "-y", directory / "synthetic.agekey"], text=True, env=env
+    ).strip()
+    run = "qemu-" + secrets.token_hex(8)
+    server = secrets.randbelow(1_000_000) + 1
+    serial = "QA-" + secrets.token_hex(6)
+    identity = directory / "synthetic.agekey"
+    owner.preflight(identity, recipient)
+    owner_run = directory / "owner"
+    owner_run.mkdir(mode=0o700)
+    ledger = dict(
+        run_id=run,
+        server_id=server,
+        disk_serial=serial,
+        disk_bytes=SIZE,
+        stage="created",
+        method="terraform-netboot",
+        recipient=recipient,
+        identity_file=str(identity),
+    )
+    owner.write_ledger(owner_run, ledger)
+    base = directory / "base"
+    command(
+        sys.executable,
+        ROOT / "skills/setup-hetzner-brain/scripts/autoinstall.py",
+        "export",
+        base,
+        env=env,
+        stdout=subprocess.DEVNULL,
+    )
+    command(
+        sys.executable,
+        ROOT / "installer/ubuntu/render.py",
+        "--run-id",
+        run,
+        "--recipient",
+        recipient,
+        "--base-profile",
+        base / "user-data",
+        "--out",
+        directory / "seed",
+        env=env,
+    )
+    return ledger, owner_run
+
+
+def saved_payload(directory, owner_run, ledger):
+    primary = owner_run / ("recovery-" + ledger["recovery_sha256"] + ".age")
+    backup = directory / "independent.age"
+    require(ledger["backup_file"] == str(backup), "Wrong independent backup")
+    cipher = owner.private_read(primary, 4096)
+    require(hashlib.sha256(cipher).hexdigest() == ledger["recovery_sha256"], "Wrong recovery digest")
+    identity = Path(ledger["identity_file"])
+    binding = owner.inventory_binding(ledger, ledger["disk_serial"], SIZE)
+    payload = owner.checked_payload(backup, identity, ledger, binding)
+    owner.verify_copies(primary, backup, identity, cipher, payload)
+    return {key: payload[key] for key in ("luks_password", "admin_password", "receipt")}
+
+
+def previous_receipt(ledger):
+    sys.path.insert(0, str(ROOT / "installer/ubuntu"))
+    from installer import Session
+
+    previous = Session(
+        ledger["run_id"], ledger["server_id"], ledger["disk_serial"], SIZE, ledger["recipient"]
+    )
+    receipt = previous.receipt
+    previous.accept(receipt, previous.inventory)
+    return receipt
+
+
+def recovery(vm, directory, owner_run, ledger, stale):
+    def offered():
+        vm.alive()
+        require(
+            not vm.observation.exists() or "QA early command failed" not in vm.observation.read_text(),
+            "Production early command failed before an unlockable installation",
+        )
+        try:
+            with vm.console() as console:
+                return console.size == (1280, 800) and installer_console.read_qr(console).startswith(
+                    owner.OFFER
+                )
+        except (SystemExit, TimeoutError, ConnectionError, EOFError, FileNotFoundError):
+            return False
+
+    wait(offered, "Production installer never displayed its recovery offer", 3600)
+    vm.verify(SIZE)
+    with vm.console() as console:
+
+        def submit(value):
+            if stale:
+                require(stale != value, "Sessions unexpectedly share a receipt")
+                value = stale
+            installer_console.submit_recovery(console, value)
+
+        try:
+            owner.recover(
+                ledger,
+                owner_run,
+                ledger["server_id"],
+                directory / "independent.age",
+                lambda: installer_console.read_qr(console),
+                submit,
+                lambda serial, size: (serial, size) == (ledger["disk_serial"], SIZE),
+                lambda: vm.verify(SIZE),
+            )
+        except SystemExit:
+            if not stale or owner.load_ledger(owner_run)["stage"] != "receipt-pending":
+                raise RuntimeError("Owner recovery failed before test submission") from None
+    saved = owner.load_ledger(owner_run)
+    require(
+        saved["stage"] == ("receipt-pending" if stale else "disk-approved"), "Unexpected owner receipt stage"
+    )
+    return saved_payload(directory, owner_run, saved)
+
+
+def cold_boot(vm, payload, binding):
+    wait(lambda: vm.alive() and vm.monitor.exists(), "QMP did not start", 30)
+    vm.verify(SIZE)
+    vm.prompt(
+        r"(?:cryptsetup:\s*)?(?:Please unlock disk [\w./+() -]+|(?:Please )?(?:Enter|Type) passphrase for (?:disk )?[\w./+() -]+):\s*\**",
+        600,
+    )
+    vm.verify(SIZE)
+    vm.type(payload["luks_password"] + "\n")
+
+    def login():
+        vm.alive()
+        vm.keys("ctrl", "alt", "f2")
+        time.sleep(0.7)
+        return re.fullmatch(r"[\w.-]+ login:", vm.last_line())
+
+    wait(login, "No installed tty2 login after a single unlock", 600)
+    vm.type("brainadmin\n")
+    vm.prompt("Password:", 20)
+    vm.verify(SIZE)
+    vm.type(payload["admin_password"] + "\n")
+    vm.prompt(r"brainadmin@[\w.-]+:[^\r\n]*\$", 90)
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(20)
+        sock.connect(str(vm.qa))
+        loader = """sudo -k -p 'QA-SUDO:' systemd-run --scope --quiet -p MemorySwapMax=0 python3 -c 'p=open("/dev/virtio-ports/brain.qa","r+b",0);p.write(b"READY\\n");exec(p.readline())'"""
+        vm.type(loader + "\n")
+        vm.prompt("QA-SUDO:", 30)
+        vm.verify(SIZE)
+        vm.type(payload["admin_password"] + "\n")
+        with sock.makefile("rb") as stream:
+            require(stream.readline(32) == b"READY\n", "Authenticated guest channel unavailable")
+            sock.sendall(
+                b'exec(bytes.fromhex("' + (HERE / "installed.py").read_bytes().hex().encode() + b'"))\n'
+            )
+            sock.sendall(
+                json.dumps(
+                    {"scanner": (HERE / "scan.py").read_bytes().hex(), "needles": payload, "binding": binding}
+                ).encode()
+                + b"\n"
+            )
+            sock.settimeout(30)
+            deadline = time.monotonic() + 2400
+            while not select.select([sock], [], [], 2)[0] and time.monotonic() < deadline:
+                vm.alive()
+            result = json.loads(stream.readline(8192))
+    require(set(result) == {"root", "boot", "verifier"}, "Installed guest assertions or canary scan failed")
+    vm.poweroff(120)
+    return result
+
+
+def public_artifacts(directory, finder, external=None):
+    paths = [
+        directory / "seed/user-data",
+        directory / "metadata.json",
+        *(directory / "base").glob("*"),
+        *directory.glob("*.log"),
+        *directory.glob("*-observations.txt"),
+    ]
+    if external:
+        supplied = list(Path(external).rglob("*"))
+        require(any(p.is_file() for p in supplied), "Supplied public artifact directory was empty")
+        paths.extend(p for p in supplied if p.is_file())
+    for path in paths:
+        artifact(path, finder)
+    return len(paths)
+
+
+def main():
+    case, media, results = sys.argv[1:]
+    require(case in {"encrypted-root", *REASONS}, "Unknown storage case")
+    require(
+        sys.platform == "linux" and set(os.listdir("/sys/class/net")) == {"lo"},
+        "Run in a Linux network namespace or container with only loopback enabled",
+    )
+    require(sys.flags.optimize == 0, "Run Python with assertions enabled")
+    media = Path(media).resolve(strict=True)
+    archive = Path(os.environ["NETBOOT_APT_MIRROR"]).resolve(strict=True)
+    require(
+        (archive / "dists/noble/InRelease").is_file() and (archive / "pool").is_dir(),
+        "Set NETBOOT_APT_MIRROR to the signed Ubuntu archive root containing dists/ and pool/",
+    )
+    if case == "encrypted-root":
+        fonts()
+    release = json.loads((ROOT / "installer/ubuntu/release.json").read_text())
+    for name in (release["filename"], "SHA256SUMS", "SHA256SUMS.gpg", "debian-13-genericcloud-amd64.qcow2"):
+        require((media / name).is_file(), "Missing public fixture file: " + name)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    os.umask(0o077)
+    directory = Path(tempfile.mkdtemp(prefix=case + "-", dir=results)).resolve()
+    require("," not in str(directory), "QEMU fixture path must not contain commas")
+    print("Private case evidence at", directory, flush=True)
+    ledger, owner_run = prepare(directory)
+    run, server, serial = ledger["run_id"], ledger["server_id"], ledger["disk_serial"]
+    checkpoint, target = directory / "stage.qcow2", directory / "live.qcow2"
+    seed = directory / "seed/user-data"
+    with provider(
+        case, run, server, seed.read_bytes(), media, archive, directory, release
+    ) as remove_observer:
+        command(
+            "qemu-img",
+            "create",
+            "-q",
+            "-f",
+            "qcow2",
+            "-F",
+            "qcow2",
+            "-b",
+            media / "debian-13-genericcloud-amd64.qcow2",
+            checkpoint,
+            str(SIZE),
+        )
+        with Machine(run, server, serial, checkpoint, "debian") as vm:
+            vm.poweroff(3600)
+        inspect(checkpoint, run, True)
+        extra = None
+        if case == "interrupted-install":
+            partial(checkpoint, target)
+        else:
+            command("qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", checkpoint, target)
+        if case == "extra-disk":
+            extra = directory / "second.raw"
+            extra_hash = second_disk(extra)
+        before = inspect(target, run, True)
+        old_receipt = previous_receipt(ledger) if case == "stale-receipt" else None
+        with Machine(run, server, serial, target, "live", extra) as vm:
+            if case in ("encrypted-root", "stale-receipt"):
+                payload = recovery(vm, directory, owner_run, ledger, old_receipt)
+            if case in REASONS:
+                marker = "QA rejected: " + REASONS[case]
+                wait(
+                    lambda: (
+                        vm.alive()
+                        and vm.observation.exists()
+                        and marker in vm.observation.read_text().splitlines()
+                    ),
+                    "Missing exact rejection: " + REASONS[case],
+                    3600,
+                )
+            else:
+                vm.poweroff(7200)
+        if case in REASONS:
+            after = inspect(target, run, False)
+            require(after == before, "Rejected disk sentinel or partition table changed")
+            report = dict(run_id=run, reason=REASONS[case], before=before, after=after)
+            if old_receipt:
+                report["public_artifacts"] = public_artifacts(
+                    directory, Finder(payload | {"old_receipt": old_receipt})
+                )
+            if extra:
+                require(hashlib.sha256(extra.read_bytes()).digest() == extra_hash, "Second disk changed")
+            if case != "stale-receipt":
+                require(
+                    owner.load_ledger(owner_run)["stage"] == "created" and not list(owner_run.glob("*.age")),
+                    "A rejected candidate reached owner approval",
+                )
+            (directory / "case-evidence.json").write_text(json.dumps(report, indent=2) + "\n")
+            print(case, "PASS:", REASONS[case], "Sentinels and partition tables match.")
+            return
+        remove_observer()
+        boots = []
+        for number in (1, 2):
+            with Machine(run, server, serial, target, "cold-" + str(number)) as vm:
+                binding = {key: ledger[key] for key in ("run_id", "server_id", "disk_serial", "disk_bytes")}
+                boots.append(cold_boot(vm, payload, binding))
+        first, second = boots
+        require(
+            first["boot"] != second["boot"]
+            and first["root"]
+            and first["root"] == second["root"]
+            and first["verifier"] == second["verifier"],
+            "Two independent installed cold boots were not proved",
+        )
+        finder = Finder(payload | {"verifier": first["verifier"]})
+        offline(target, payload, finder)
+        require(
+            saved_payload(directory, owner_run, owner.load_ledger(owner_run)) == payload,
+            "Powered-off recovery copies differ",
+        )
+        count = public_artifacts(directory, finder, os.environ.get("NETBOOT_PUBLIC_ARTIFACTS"))
+        report = dict(
+            run_id=run,
+            boot_ids=[b["boot"] for b in boots],
+            root_uuid=first["root"],
+            public_artifacts=count,
+            offline_luks_verified=True,
+            private_copies_verified=2,
+        )
+        (directory / "case-evidence.json").write_text(json.dumps(report, indent=2) + "\n")
+        print(
+            "encrypted-root PASS: two cold boots, encrypted root, sudo, staged unit, offline LUKS positive/negative,",
+            count,
+            "public artifacts checked.",
+        )
+
+
+if __name__ == "__main__":
+    main()
