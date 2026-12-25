@@ -38,6 +38,9 @@ class Recovery(unittest.TestCase):
         self.ledger = dict(method="terraform-netboot", stage="created", run_id=DISK[0],
                            server_id=DISK[1], disk_serial=DISK[2], disk_bytes=DISK[3],
                            identity_file=str(self.identity), recipient=self.recipient)
+        self.record = self.run / "ledger.json"
+        self.record.write_text(json.dumps(self.ledger))
+        self.record.chmod(0o600)
         self.session = self.guest.Session(*DISK, self.recipient)
         self.frame = self.session.offer
         self.writes = []
@@ -233,21 +236,6 @@ class Recovery(unittest.TestCase):
                 mac_prompt.main(["recover-netboot", str(self.run), str(DISK[1])])
         self.assertGreaterEqual(calls.call_count, 2)
 
-    def test_ledger_updates_only_after_an_observed_acceptance(self):
-        ledger = self.run / "ledger.json"
-        ledger.write_text(json.dumps(self.ledger))
-        ledger.chmod(0o600)
-        with self.assertRaises(SystemExit), self.mac.approval(self.run, self.ledger, *DISK[2:]):
-            raise SystemExit("unconfirmed")
-        self.assertEqual(json.loads(ledger.read_bytes()), self.ledger)
-        with self.mac.approval(self.run, self.ledger, *DISK[2:]):
-            self.assertEqual(json.loads(ledger.read_bytes())["stage"], "created")
-        self.assertEqual(json.loads(ledger.read_bytes()),
-                         self.ledger | {"stage": "disk-approved"})
-        self.assertEqual(ledger.stat().st_mode & 0o777, 0o600)
-        with self.assertRaises(SystemExit), self.mac.approval(self.run, self.ledger, *DISK[2:]):
-            self.fail("Replayed approval must stop before console writes")
-
     def test_largest_supported_identifiers_fit_the_console(self):
         import secrets
         try:
@@ -257,3 +245,149 @@ class Recovery(unittest.TestCase):
         session = self.guest.Session(secrets.token_hex(24), 9876543210, secrets.token_hex(64),
                                      1000000000000, self.recipient)
         self.assertLessEqual(len(self.guest.qr_rows(session.offer, 160, 50)), 50)
+
+    def handoff(self, *, submit=None, consent=None, read=None):
+        return self.mac.recover(json.loads(self.record.read_bytes()), self.run, DISK[1], self.backup,
+                                read or (lambda: self.frame), submit or self.submit,
+                                consent or (lambda *_: True), lambda: None)
+
+    def test_pending_fingerprint_is_durable_before_first_write(self):
+        import hashlib
+        def disconnect(_):
+            pending = json.loads(self.record.read_bytes())
+            self.assertEqual(pending["stage"], "receipt-pending")
+            self.assertEqual(pending["offer_sha256"], hashlib.sha256(self.session.offer).hexdigest())
+            self.assertEqual(pending["recovery_sha256"], hashlib.sha256(self.backup.read_bytes()).hexdigest())
+            raise ConnectionError
+        with self.assertRaises(ConnectionError):
+            self.handoff(submit=disconnect)
+        self.frame = self.guest.Session(*DISK, self.recipient).offer
+        with self.assertRaises(SystemExit):
+            self.handoff()
+        self.assertEqual(self.writes, [])
+        self.assertEqual(json.loads(self.record.read_bytes())["stage"], "receipt-pending")
+
+    def test_pending_reconciles_matching_ack_without_another_receipt(self):
+        def disconnect_after_return(receipt):
+            self.submit(receipt)
+            raise ConnectionError
+        with self.assertRaises(ConnectionError):
+            self.handoff(submit=disconnect_after_return)
+        self.assertEqual(len(self.writes), 1)
+        original = self.frame
+        for screen in (b"expired", self.guest.Session(*DISK, self.recipient).ack):
+            self.frame = screen
+            with self.assertRaises(SystemExit):
+                self.handoff()
+        self.frame = original
+        self.assertEqual(self.handoff(), DISK[2:])
+        self.assertEqual(len(self.writes), 1)
+        self.assertEqual(json.loads(self.record.read_bytes())["stage"], "disk-approved")
+
+    def test_failure_recording_final_ack_can_resume(self):
+        replace = os.replace
+        def fail_approval(src, dst):
+            if dst == self.record and json.loads(Path(src).read_bytes())["stage"] == "disk-approved":
+                raise OSError("simulated local failure")
+            return replace(src, dst)
+        with patch.object(os, "replace", side_effect=fail_approval), self.assertRaises(OSError):
+            self.handoff()
+        pending = json.loads(self.record.read_bytes())
+        self.assertEqual(pending["stage"], "receipt-pending")
+        self.handoff()
+        self.assertEqual(json.loads(self.record.read_bytes()), pending | {"stage": "disk-approved"})
+        self.assertEqual(len(self.writes), 1)
+
+    def test_files_must_still_be_present_and_independent_after_consent(self):
+        for change in ("removed", "different", "same-content-new-file", "hardlink"):
+            with self.subTest(change=change):
+                def consent(*_, change=change):
+                    primary, = self.run.glob("*.age")
+                    moved = self.root / ("moved-" + change)
+                    self.backup.rename(moved)
+                    if change == "different":
+                        self.backup.write_bytes(b"other")
+                        self.backup.chmod(0o600)
+                    elif change == "same-content-new-file":
+                        shutil.copy2(moved, self.backup)
+                    elif change == "hardlink":
+                        self.backup.hardlink_to(primary)
+                    return True
+                with self.assertRaises(SystemExit):
+                    self.handoff(consent=consent)
+                self.assertEqual(self.writes, [])
+                self.assertEqual(json.loads(self.record.read_bytes())["stage"], "created")
+                self.backup.unlink(missing_ok=True)
+
+    def test_multi_identity_file_does_not_substitute_for_recipient_binding(self):
+        second, recipient = self.key("second.agekey")
+        with self.identity.open("ab") as combined:
+            combined.write(second.read_bytes())
+        self.ledger["recipient"] = recipient
+        self.record.write_text(json.dumps(self.ledger))
+        with self.assertRaises(SystemExit):
+            self.handoff()
+        self.assertEqual(self.writes, [])
+
+    def test_retry_clears_partial_input_on_the_exact_live_terminal(self):
+        import pty
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        self.guest.configure_receipt_input(slave)
+        interrupted = True
+        class Console:
+            def press(inner, key):
+                nonlocal interrupted
+                if interrupted and len(self.writes) == 9:
+                    interrupted = False
+                    raise ConnectionError
+                self.writes.append(key)
+                os.write(master, bytes([13 if key == 65293 else key]))
+                if key == 65293:
+                    self.credentials = self.session.accept(os.read(slave, 128).decode().strip(), DISK)
+                    self.frame = self.session.ack
+        def submit(receipt):
+            self.console.submit_recovery(Console(), receipt)
+        with self.assertRaises(ConnectionError):
+            self.handoff(submit=submit)
+        self.assertEqual(json.loads(self.record.read_bytes())["stage"], "receipt-pending")
+        self.handoff(submit=submit)
+        self.assertEqual(self.writes.count(65293), 1)
+        self.assertIsNotNone(self.credentials)
+
+    def test_vt_unlock_restore_and_close_survive_a_failed_screen_clear(self):
+        import termios
+        from unittest.mock import Mock
+        guest = self.guest
+        ops = Mock()
+        active = ["tty1", "tty8"]
+        with contextlib.ExitStack() as scope:
+            for target, value in ((Path, "read_text"), (guest.os, "open"), (guest.os, "close"),
+                                  (guest.fcntl, "ioctl"), (guest.termios, "tcgetattr"),
+                                  (guest.termios, "tcsetattr"), (guest.os, "write"),
+                                  (guest, "show"), (guest, "Session")):
+                mock = scope.enter_context(patch.object(target, value))
+                ops.attach_mock(mock, value)
+            ops.read_text.side_effect = active
+            ops.open.return_value = 22
+            ops.Session.return_value.inventory = DISK
+            ops.tcgetattr.side_effect = lambda _: [0,0,0,termios.ICANON,0,0,[b"\x00"]*32]
+            ops.show.side_effect = ValueError("paint failed")
+            ops.write.side_effect = OSError("terminal unavailable")
+            ops.tcsetattr.side_effect = [None, OSError("termios restore failed")]
+            with self.assertRaises((ValueError, OSError)):
+                guest.authorize(*DISK, self.recipient, lambda: DISK)
+        cleanup = [call for call in ops.mock_calls if call[0] in ("ioctl", "close")]
+        self.assertEqual([(call[0],call[1]) for call in cleanup[-3:]],
+                         [("ioctl",(22,0x560C)), ("ioctl",(22,0x5606,1)), ("close",(22,))])
+
+    def test_exact_ack_observed_on_resume_remains_evidence_after_screen_expires(self):
+        def interrupt(receipt):
+            self.submit(receipt)
+            raise ConnectionError
+        with self.assertRaises(ConnectionError):
+            self.handoff(submit=interrupt)
+        screens = iter([self.frame, b"installed"])
+        self.assertEqual(self.handoff(read=screens.__next__), DISK[2:])
+        self.assertEqual(len(self.writes), 1)

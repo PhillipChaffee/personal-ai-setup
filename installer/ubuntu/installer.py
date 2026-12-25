@@ -1,5 +1,6 @@
 """Live Ubuntu installer. The recovery gate runs in RAM before any storage action."""
 from collections.abc import Callable
+from contextlib import ExitStack
 import fcntl
 import hashlib
 import hmac
@@ -46,7 +47,7 @@ class Session:
                                 capture_output=True, timeout=30)
         if sealed.returncode or not sealed.stdout.startswith(b"age-encryption.org/v1\n"):
             raise SystemExit("Could not encrypt recovery material.")
-        binding = hashlib.sha256(json.dumps(self.inventory, separators=(",", ":")).encode()).digest()
+        binding = hashlib.sha256(json.dumps([*self.inventory, recipient], separators=(",", ":")).encode()).digest()
         self.offer = OFFER + binding + sealed.stdout
         self.ack = ACK + hashlib.sha256(self.offer).hexdigest().encode()
 
@@ -83,6 +84,15 @@ def show(fd: int, message: bytes) -> None:
     termios.tcdrain(fd)
 
 
+def configure_receipt_input(fd: int) -> None:
+    hidden = termios.tcgetattr(fd)
+    hidden[3] &= ~(termios.ECHO | termios.ECHONL | termios.ISIG | termios.IEXTEN)
+    hidden[3] |= termios.ICANON
+    # Reserve a printable, non-hex key for clearing a partially typed receipt.
+    hidden[6][termios.VKILL] = b"x"
+    termios.tcsetattr(fd, termios.TCSAFLUSH, hidden)
+
+
 def authorize(run_id: str, server_id: int, disk_serial: str, disk_bytes: int,
               recipient: str, recheck: Callable[[], Inventory]) -> tuple[str, str]:
     """Return the two confidential credentials only to the caller in installer RAM."""
@@ -93,33 +103,27 @@ def authorize(run_id: str, server_id: int, disk_serial: str, disk_bytes: int,
     original = active.read_text().strip()
     if not re.fullmatch(r"tty[1-9][0-9]*", original) or original == "tty8":
         raise SystemExit("The dedicated recovery console is unavailable.")
-    fd = os.open("/dev/tty8", os.O_RDWR | os.O_NOCTTY)
-    settings = termios.tcgetattr(fd)
-    locked = False
-    try:
+    with ExitStack() as cleanup:
+        fd = os.open("/dev/tty8", os.O_RDWR | os.O_NOCTTY)
+        cleanup.callback(os.close, fd)
         fcntl.ioctl(fd, termios.TIOCEXCL)
-        hidden = termios.tcgetattr(fd)
-        hidden[3] &= ~(termios.ECHO | termios.ECHONL | termios.ISIG | termios.IEXTEN)
-        hidden[3] |= termios.ICANON
-        termios.tcsetattr(fd, termios.TCSAFLUSH, hidden)
+        settings = termios.tcgetattr(fd)
+        cleanup.callback(termios.tcsetattr, fd, termios.TCSAFLUSH, settings)
+        configure_receipt_input(fd)
         fcntl.ioctl(fd, 0x5606, 8)  # VT_ACTIVATE
+        cleanup.callback(fcntl.ioctl, fd, 0x5606, int(original[3:]))
         fcntl.ioctl(fd, 0x5607, 8)  # VT_WAITACTIVE
         fcntl.ioctl(fd, 0x560B)  # VT_LOCKSWITCH
-        locked = True
+        cleanup.callback(fcntl.ioctl, fd, 0x560C)  # VT_UNLOCKSWITCH
+        cleanup.callback(os.write, fd, b"\033[0m\033[2J\033[H\033[?25h")
         if active.read_text().strip() != "tty8":
             raise SystemExit("The recovery console changed.")
         show(fd, session.offer)
         response = os.read(fd, 128).rstrip(b"\n")
         if not re.fullmatch(b"[0-9a-f]{40}", response):
             raise SystemExit("Unexpected receipt format.")
+        os.write(fd, b"\033[2J\033[H")  # Stop advertising readiness while rechecking the disk.
         credentials = session.accept(response.decode("ascii"), recheck())
         show(fd, session.ack)
         time.sleep(12)  # Allow the Mac to observe acceptance before restoring the installer.
         return credentials
-    finally:
-        os.write(fd, b"\033[0m\033[2J\033[H\033[?25h")
-        termios.tcsetattr(fd, termios.TCSAFLUSH, settings)
-        if locked:
-            fcntl.ioctl(fd, 0x560C)  # VT_UNLOCKSWITCH
-        fcntl.ioctl(fd, 0x5606, int(original[3:]))
-        os.close(fd)

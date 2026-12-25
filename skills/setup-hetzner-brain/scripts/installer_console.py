@@ -191,3 +191,12 @@ def read_qr(console: Console) -> bytes:
     codes = zxingcpp.read_barcodes(image, formats=zxingcpp.BarcodeFormats(zxingcpp.BarcodeFormat.QRCode))
     require(len(codes) == 1 and codes[0].valid)
     return bytes(codes[0].bytes)
+
+
+def submit_recovery(console: Console, receipt: str) -> None:
+    """Clear the canonical input line on the verified installer VT before entry."""
+    require(bool(re.fullmatch("[a-f0-9]{40}", receipt)))
+    console.press(ord("x"))  # Configured as VKILL on this VT only.
+    for char in receipt:
+        console.press(ord(char))
+    console.press(65293)

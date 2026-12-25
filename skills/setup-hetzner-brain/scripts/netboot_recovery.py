@@ -1,6 +1,6 @@
 """Verify encrypted recovery copies on the owner's Mac before sending an erase receipt."""
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import hmac
@@ -37,7 +37,7 @@ def require(ok: object, message: str) -> None:
 
 def age(args: list[str], data: bytes) -> bytes:
     try:
-        result = subprocess.run(["age", *args], input=data, capture_output=True, timeout=60)
+        result = subprocess.run(["age", *args], input=data, capture_output=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         raise SystemExit("Could not run age to verify recovery.") from None
     require(result.returncode == 0, "Recovery encryption or decryption failed.")
@@ -102,10 +102,10 @@ def decrypt_saved(path: Path, identity: Path) -> dict[str, Any]:
 
 
 def check_scope(ledger: Ledger, server: int) -> None:
-    require(ledger.get("method") == "terraform-netboot" and ledger.get("stage") == "created"
+    require(ledger.get("method") == "terraform-netboot" and ledger.get("stage") in ("created", "receipt-pending")
             and type(server) is int and server > 0 and ledger.get("server_id") == server
             and re.fullmatch("[a-z0-9][a-z0-9-]{0,47}", ledger.get("run_id", "")),
-            "Expected the created stage of the recorded Terraform run and server.")
+            "Expected a created or pending recovery run for this recorded server.")
 
 
 def check_live(ledger: Ledger, server: int) -> None:
@@ -131,61 +131,113 @@ def check_live(ledger: Ledger, server: int) -> None:
             and fw["rules"] == [], "The recorded firewall no longer denies inbound traffic.")
 
 
-def recover(ledger: Ledger, run: Path, server: int, backup: Path, read: Callable[[], bytes],
-            submit: Callable[[str], None], consent: Callable[[str, int], bool],
-            recheck: Callable[[], None], *,
-            finalize: Callable[[str, int], AbstractContextManager[None]] = lambda *_: nullcontext()
-            ) -> tuple[str, int]:
-    check_scope(ledger, server)
-    frame = read()
-    require(len(frame) <= 4096 and frame.startswith(OFFER), "Expected the live installer recovery QR.")
-    # A fixed-width commitment to the live inventory leaves room for the sealed
-    # credentials at the maximum supported serial length on the 1280x800 console.
-    binding, cipher = frame[len(OFFER):len(OFFER)+32], frame[len(OFFER)+32:]
-    require(cipher.startswith(AGE), "Incomplete encrypted recovery frame.")
-    require(backup.is_absolute() and not backup.resolve().is_relative_to(run.resolve()),
-            "Choose a separate backup file outside the run directory.")
-    identity = Path(ledger["identity_file"])
-    require(identity.is_absolute() and identity.is_file(), "The owner's recovery identity is unavailable.")
-    primary = run / ("recovery-" + hashlib.sha256(cipher).hexdigest() + ".age")
-    save_copy(primary, cipher)
+def inventory_binding(ledger: Ledger, serial: str, size: int) -> bytes:
+    public = [ledger["run_id"], ledger["server_id"], serial, size, ledger["recipient"]]
+    return hashlib.sha256(json.dumps(public, separators=(",", ":")).encode()).digest()
+
+
+def checked_payload(primary: Path, identity: Path, ledger: Ledger, binding: bytes) -> Ledger:
     payload = decrypt_saved(primary, identity)
     keys = ("run_id", "server_id", "disk_serial", "disk_bytes")
     require(set(payload) == set(keys) | {"version", "luks_password", "admin_password", "receipt"}
             and type(payload["version"]) is int and payload["version"] == 1
             and payload["run_id"] == ledger["run_id"] and type(payload["server_id"]) is int
-            and payload["server_id"] == server
+            and payload["server_id"] == ledger["server_id"]
             and all(isinstance(payload[k], str) and re.fullmatch("[a-f0-9]{48}", payload[k])
                     for k in ("luks_password", "admin_password"))
             and payload["luks_password"] != payload["admin_password"]
             and isinstance(payload["receipt"], str) and re.fullmatch("[a-f0-9]{40}", payload["receipt"]),
             "The saved recovery material differs from the live disk or installer.")
-    inventory = json.dumps([payload[k] for k in keys], separators=(",", ":")).encode()
     serial, size = payload["disk_serial"], payload["disk_bytes"]
-    require(hashlib.sha256(inventory).digest() == binding and isinstance(serial, str)
-            and re.fullmatch(r"[0-9A-Za-z_.:-]{1,128}", serial) and type(size) is int and size > 0
+    require(isinstance(serial, str) and re.fullmatch(r"[0-9A-Za-z_.:-]{1,128}", serial)
+            and type(size) is int and size > 0 and inventory_binding(ledger, serial, size) == binding
             and ledger.get("disk_serial", serial) == serial and ledger.get("disk_bytes", size) == size,
-            "Live disk differs from the saved recovery material or recorded disk.")
-    save_copy(backup, cipher)
-    require(not primary.samefile(backup) and decrypt_saved(backup, identity) == payload,
-            "The separate backup failed verification.")
-    require(consent(serial, size), "Disk erasure declined. No receipt submitted.")
-    with finalize(serial, size):
+            "Live disk or recipient differs from the saved recovery material or recorded disk.")
+    return payload
+
+
+def verify_copies(primary: Path, backup: Path, identity: Path, cipher: bytes,
+                  payload: Ledger) -> list[tuple[int, int]]:
+    copies = []
+    for path in (primary, backup):
+        require(private_read(path, 4096) == cipher and decrypt_saved(path, identity) == payload,
+                "Recovery copy changed or could not be decrypted.")
+        try:
+            status = path.lstat()
+        except OSError:
+            raise SystemExit("Recovery copy is unavailable.") from None
+        copies.append((status.st_dev, status.st_ino))
+    require(copies[0] != copies[1], "Choose two independent encrypted files.")
+    return copies
+
+
+def wait_ack(read: Callable[[], bytes], frame: bytes, expected: bytes) -> None:
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        try:
+            observed = read()
+        except SystemExit:
+            observed = b""  # Guest can be repainting while it rechecks the live disk.
+        if observed == expected:
+            return
+        require(observed in (frame, b""), "Another session answered. Inspect the pending run.")
+        time.sleep(.2)
+    raise SystemExit("Receipt acceptance unconfirmed. Inspect the pending run before retrying.")
+
+
+def recover(ledger: Ledger, run: Path, server: int, backup: Path, read: Callable[[], bytes],
+            submit: Callable[[str], None], consent: Callable[[str, int], bool],
+            recheck: Callable[[], None]) -> tuple[str, int]:
+    check_scope(ledger, server)
+    require(backup.is_absolute() and not backup.resolve().is_relative_to(run.resolve()),
+            "Choose a separate backup file outside the run directory.")
+    identity = Path(ledger["identity_file"])
+    require(identity.is_absolute() and identity.is_file(), "The owner's recovery identity is unavailable.")
+    observed = read()
+    pending = ledger["stage"] == "receipt-pending"
+    if pending:
+        require(re.fullmatch("[0-9a-f]{64}", ledger["recovery_sha256"])
+                and ledger["backup_file"] == str(backup), "Inspect the recorded pending recovery copies.")
+        primary = run / ("recovery-" + ledger["recovery_sha256"] + ".age")
+        cipher = private_read(primary, 4096)
+        binding = inventory_binding(ledger, ledger["disk_serial"], ledger["disk_bytes"])
+        frame = OFFER + binding + cipher
+    else:
+        require(len(observed) <= 4096 and observed.startswith(OFFER), "Expected the live installer recovery QR.")
+        frame = observed
+        binding, cipher = frame[len(OFFER):len(OFFER)+32], frame[len(OFFER)+32:]
+        require(cipher.startswith(AGE), "Incomplete encrypted recovery frame.")
+        primary = run / ("recovery-" + hashlib.sha256(cipher).hexdigest() + ".age")
+        save_copy(primary, cipher)
+    offer_hash = hashlib.sha256(frame).hexdigest()
+    recovery_hash = hashlib.sha256(cipher).hexdigest()
+    ack = ACK + offer_hash.encode()
+    if pending:
+        require(offer_hash == ledger["offer_sha256"] and recovery_hash == ledger["recovery_sha256"]
+                and observed in (frame, ack), "Unrecognized pending outcome. Inspect the installed guest.")
+    payload = checked_payload(primary, identity, ledger, binding)
+    serial, size = payload["disk_serial"], payload["disk_bytes"]
+    if not pending:
+        save_copy(backup, cipher)
+    copies = verify_copies(primary, backup, identity, cipher, payload)
+    if observed == frame:
+        require(consent(serial, size), "Disk erasure declined. No receipt submitted.")
+    with exclusive(run / "run.lock"):
+        require(load_ledger(run) == ledger, "The project ledger changed during recovery.")
         recheck()
-        require(read() == frame, "The live installer session changed during recovery.")
-        submit(payload["receipt"])
-        expected = ACK + hashlib.sha256(frame).hexdigest().encode()
-        deadline = time.monotonic() + 12
-        while time.monotonic() < deadline:
-            try:
-                observed = read()
-            except SystemExit:
-                observed = b""  # The guest can be in the middle of repainting its QR.
-            if observed == expected:
-                return serial, size
-            require(observed in (frame, b""), "A different installer session answered.")
-            time.sleep(.2)
-        raise SystemExit("Receipt acceptance unconfirmed. Inspect this run before retrying.")
+        require(verify_copies(primary, backup, identity, cipher, payload) == copies,
+                "A saved recovery file was replaced during confirmation.")
+        current_screen = observed if observed == ack else read()
+        record = dict(ledger, stage="receipt-pending", disk_serial=serial, disk_bytes=size,
+                      recovery_sha256=recovery_hash, offer_sha256=offer_hash, backup_file=str(backup))
+        if not (pending and current_screen == ack):
+            require(observed == current_screen == frame, "The live installer session changed during recovery.")
+            if not pending:
+                write_ledger(run, record)
+            submit(payload["receipt"])
+            wait_ack(read, frame, ack)
+        write_ledger(run, record | {"stage": "disk-approved"})
+    return serial, size
 
 
 def load_ledger(run: Path) -> Ledger:
@@ -211,23 +263,16 @@ def exclusive(path: Path) -> Iterator[None]:
         os.close(fd)
 
 
-@contextmanager
-def approval(run: Path, original: Ledger, serial: str, size: int) -> Iterator[None]:
-    with exclusive(run / "run.lock"):
-        current = load_ledger(run)
-        require(current == original, "The project ledger changed during recovery.")
-        check_scope(current, original["server_id"])
-        yield
-        current.update(stage="disk-approved", disk_serial=serial, disk_bytes=size)
-        with tempfile.NamedTemporaryFile(dir=run, prefix=".ledger-", delete=False) as tmp:
-            try:
-                tmp.write(json.dumps(current, indent=2).encode() + b"\n")
-                tmp.flush()
-                os.fsync(tmp.fileno())
-                os.replace(tmp.name, run / "ledger.json")
-                sync_directory(run)
-            finally:
-                Path(tmp.name).unlink(missing_ok=True)
+def write_ledger(run: Path, record: Ledger) -> None:
+    with tempfile.NamedTemporaryFile(dir=run, prefix=".ledger-", delete=False) as tmp:
+        try:
+            tmp.write(json.dumps(record, indent=2).encode() + b"\n")
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            os.replace(tmp.name, run / "ledger.json")
+            sync_directory(run)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
 
 
 def request(path: Path, operation: bytes) -> dict[str, str]:
@@ -285,8 +330,10 @@ def owner_prompt(run: Path, server: int, socket_path: Path) -> None:
             "Use the owner's foreground Mac Terminal.")
     ledger = load_ledger(run)
     check_scope(ledger, server)
-    destination = input("Full path for the separate encrypted backup (outside this run): ").strip()
-    backup = Path(destination).expanduser()
+    if ledger["stage"] == "receipt-pending":
+        backup = Path(ledger["backup_file"])
+    else:
+        backup = Path(input("Full path for the separate encrypted backup (outside this run): ").strip()).expanduser()
 
     def consent(serial: str, size: int) -> bool:
         print(f"Run {ledger['run_id']} on server {server}. Disk {serial}, {size} bytes.")
@@ -297,12 +344,8 @@ def owner_prompt(run: Path, server: int, socket_path: Path) -> None:
         request(socket_path, b"verify")
 
     with installer_console.connection(request(socket_path, b"console")) as console:
-        def submit(value: str) -> None:
-            for char in value:
-                console.press(ord(char))
-            console.press(65293)
         recover(ledger, run, server, backup, lambda: installer_console.read_qr(console),
-                submit, consent, recheck, finalize=lambda s, n: approval(run, ledger, s, n))
+                lambda value: installer_console.submit_recovery(console, value), consent, recheck)
     print("Installer accepted the receipt for the confirmed disk.")
 
 
