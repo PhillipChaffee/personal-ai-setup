@@ -23,7 +23,8 @@ Json = dict[str, Any]
 require = recovery.require
 STEPS = ("recover", "power-on", "unlock", "admin-password", "enroll", "verify-guest", "together", "desktop")
 VERIFIED = ("installed", "setup-verified", "desktop-verified")
-BOOTABLE = ("receipt-pending", "disk-approved", "unlock-required", *VERIFIED)
+RECHECK_PENDING = "recheck-pending"
+BOOTABLE = ("receipt-pending", "disk-approved", "unlock-required", RECHECK_PENDING, *VERIFIED)
 SSH_PIN = r"SHA256:[A-Za-z0-9+/]{43}"
 
 
@@ -106,13 +107,22 @@ def prove(ledger: Json, facts: Json, ip: str) -> None:
             "The mounted root is on a different physical disk.")
 
 
+def begin_recheck(run: Path, ledger: Json, step: str) -> None:
+    if (step in ("verify-guest", "together", "desktop") and not ledger.get("write_pending")
+            and ledger["stage"] in (*VERIFIED, "unlock-required")):
+        if ledger["stage"] == "desktop-verified":
+            ledger["desktop_paired"] = True
+        # Retain the pinned endpoint and original disk receipt. The next boot ID
+        # becomes current only after fresh, successful guest and storage proof.
+        ledger.update(stage=RECHECK_PENDING, boot_id=None)
+        recovery.write_ledger(run, ledger)
+
+
 def record_guest(run: Path, ledger: Json, ip: str, pin: str, public: Path, password: str) -> Json:
     collector = Path(__file__).with_name("netboot_guest.py").read_text()
     facts = json.loads(ssh(ip, pin, public, "python3 -I -c " + shlex.quote(collector), password))
     prove(ledger, facts, ip)
-    if ledger.get("boot_id") != facts["boot_id"] or ledger["stage"] not in VERIFIED:
-        ledger["stage"] = "installed"
-    ledger.update(boot_id=facts["boot_id"], tailnet_ip=ip, ssh_pin=pin)
+    ledger.update(stage="installed", boot_id=facts["boot_id"], tailnet_ip=ip, ssh_pin=pin)
     recovery.write_ledger(run, ledger)
     return dict(facts)
 
@@ -161,10 +171,6 @@ def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
             print(f"Server {server} is already running. Inspect its private console.")
         return
     require(ledger.get("power") == "running", "Wait for the running server. Inspect status before power-on.")
-    if step == "desktop" and ledger["stage"] == "desktop-verified":
-        # An interrupted recheck must preserve the pairing and invalidate the previous success.
-        ledger.update(stage="setup-verified", desktop_paired=True)
-        recovery.write_ledger(run, ledger)
     if step in ("unlock", "admin-password"):
         read_copies(run, ledger)
         if sys.platform == "linux":
@@ -195,9 +201,7 @@ def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
                            "--tty", ip, pin, cmd])
     tls = verify_setup(ip, pin, public, password, facts["boot_id"])
     require(ledger.get("tls_pin", tls) == tls, "The installed TLS fingerprint changed. Preserve the pairing.")
-    ledger["tls_pin"] = tls
-    if ledger["stage"] != "desktop-verified":
-        ledger["stage"] = "setup-verified"
+    ledger.update(stage="setup-verified", tls_pin=tls)
     recovery.write_ledger(run, ledger)
     if step == "desktop":
         profile = mac_desktop.PROFILE

@@ -246,7 +246,7 @@ class Cli(RunFixture):
         self.inventory["server"][0]["status"] = "running"
         with self.assertRaisesRegex(SystemExit, "console"):
             self.cli("resume", "--step", "verify-guest")
-        self.assertEqual(netboot.recovery.load_ledger(self.run)["stage"], "installed")
+        self.assertEqual(netboot.recovery.load_ledger(self.run)["stage"], "recheck-pending")
         self.assertEqual(len(self.applied), 1)
 
     def test_optical_ledger_stays_on_optical_path(self):
@@ -383,6 +383,7 @@ class Cli(RunFixture):
             self.cli("resume", "--step", "desktop")
             self.assertEqual(stage(), "desktop-verified")
             paired = profile.read_text()
+            self.check_verification_checkpoints(observed, listeners, profile)
             socket_open = False
             with self.assertRaisesRegex(SystemExit, "No active"):
                 self.cli("resume", "--step", "desktop")
@@ -416,6 +417,38 @@ class Cli(RunFixture):
             self.cli("resume", "--step", "desktop")
             self.assertEqual(stage(), "desktop-verified")
             self.assertEqual(len(self.applied), 1)
+
+    def check_verification_checkpoints(self, observed, listeners, profile):
+        facts = json.loads(observed.read_text())
+        services = listeners.read_text()
+        paired = profile.read_bytes()
+        for label, step, expected in (
+                ("interrupted cloud observation", "desktop", "recheck-pending"),
+                ("wrong mounted root", "verify-guest", "recheck-pending"),
+                ("public Goose listener", "desktop", "installed"),
+                ("changed certificate", "together", "installed")):
+            with self.subTest(label=label):
+                self.cli("resume", "--step", "desktop")
+                self.assertEqual(json.loads(self.cli("status"))["stage"], "desktop-verified")
+                with ExitStack() as boundary:
+                    if label == "interrupted cloud observation":
+                        boundary.enter_context(patch.object(netboot, "state_ids", side_effect=SystemExit("interrupted")))
+                    elif label == "wrong mounted root":
+                        observed.write_text(json.dumps(facts | {"root": []}))
+                    elif label == "public Goose listener":
+                        listeners.write_text(services.replace(facts["ip"] + ":3284", "0.0.0.0:3284"))
+                    else:
+                        listeners.write_text(services.replace("AB:", "CD:"))
+                    with self.assertRaises(SystemExit):
+                        self.cli("resume", "--step", step)
+                status = json.loads(self.cli("status"))
+                self.assertEqual(status["stage"], expected)
+                self.assertEqual(status["boot_id"], facts["boot_id"] if expected == "installed" else None)
+                self.assertEqual(profile.read_bytes(), paired)
+            observed.write_text(json.dumps(facts))
+            listeners.write_text(services)
+        self.cli("resume", "--step", "desktop")
+        self.assertEqual(json.loads(self.cli("status"))["stage"], "desktop-verified")
 
     def test_previous_runtime_pin_cannot_be_changed_during_resume(self):
         self.cli("plan", *self.first)

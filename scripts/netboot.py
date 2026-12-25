@@ -168,8 +168,10 @@ def reconcile(ledger: Json, live: Inventory, state: dict[str, int]) -> dict[str,
 
     vm = owned.get("server")
     ledger["power"] = vm.get("status") if vm else None
-    if not retiring and ledger["power"] == "off" and ledger["stage"] in postboot.VERIFIED:
-        ledger["stage"] = "unlock-required"
+    if not retiring and ledger["power"] == "off" and ledger["stage"] in (*postboot.VERIFIED, postboot.RECHECK_PENDING):
+        if ledger["stage"] == "desktop-verified":
+            ledger["desktop_paired"] = True
+        ledger.update(stage="unlock-required", boot_id=None)
     if "firewall" in owned:
         fw = owned["firewall"]
         attached = [(entry["type"], (entry.get("server") or {}).get("id")) for entry in fw["applied_to"]]
@@ -437,6 +439,8 @@ def operate(action: str, args: argparse.Namespace, run: Path, ledger: Json) -> N
     revision = runtime.ledger_revision(ledger, args.recovery_server)
     require(revision == runtime.git(ROOT, "rev-parse", "HEAD"), "Select the recorded runtime revision.")
     check_project(ledger)
+    if action == "resume":
+        postboot.begin_recheck(run, ledger, args.step)
     setup_module(run, ledger)
     selecting = action == "plan" or (action == "destroy" and not args.approve)
     ids = inspect_run(run, ledger, selecting or action == "status")
