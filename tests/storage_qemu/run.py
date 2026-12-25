@@ -231,7 +231,12 @@ def scan_rejected(vm, values):
             return report
 
 
-def public_artifacts(directory, finder, external=None):
+def public_artifacts(directory, canaries):
+    identity, = (
+        line for line in (directory / "synthetic.agekey").read_text().splitlines()
+        if line.startswith("AGE-SECRET-KEY-")
+    )
+    finder = Finder(canaries | {"synthetic owner key": identity})
     paths = [
         directory / "seed/user-data",
         directory / "metadata.json",
@@ -239,8 +244,19 @@ def public_artifacts(directory, finder, external=None):
         *directory.glob("*.log"),
         *directory.glob("*-observations.txt"),
     ]
-    if external:
-        supplied = list(Path(external).rglob("*"))
+    if location := os.environ.get("NETBOOT_PUBLIC_ARTIFACTS"):
+        external = Path(location)
+        inputs = external / "inputs.json"
+        if inputs.is_file():
+            values = json.loads(inputs.read_bytes())
+            require(
+                values.get("run_id") == owner.load_ledger(directory / "owner")["run_id"]
+                and values.get("user_data") == (directory / "seed/user-data").read_text()
+                and values.get("owner_ssh_public_key", "").split()[:2]
+                == (directory / "synthetic.pub").read_text().split()[:2],
+                "Public Terraform inputs belong to a different case",
+            )
+        supplied = list(external.rglob("*"))
         require(any(p.is_file() for p in supplied), "Supplied public artifact directory was empty")
         paths.extend(p for p in supplied if p.is_file())
     for path in paths:
@@ -367,6 +383,7 @@ def main():
             require(
                 digest.hexdigest() == restart_report["after"], "Stopped target differs from rejected restart"
             )
+            restart_report["public_artifacts"] = public_artifacts(directory, payload)
             (directory / "case-evidence.json").write_text(json.dumps(restart_report, indent=2) + "\n")
             print(
                 case,
@@ -377,11 +394,11 @@ def main():
             after = inspect(target, run, False)
             require(after == before, "Rejected disk sentinel or partition table changed")
             report = dict(run_id=run, reason=REASONS[case], before=before, after=after)
+            canaries = {}
             if old_receipt:
                 report["live_scan"] = live_scan
-                report["public_artifacts"] = public_artifacts(
-                    directory, Finder(payload | {"old_receipt": old_receipt})
-                )
+                canaries = payload | {"old_receipt": old_receipt}
+            report["public_artifacts"] = public_artifacts(directory, canaries)
             if extra:
                 require(hashlib.sha256(extra.read_bytes()).digest() == extra_hash, "Second disk changed")
             if case != "stale-receipt":
@@ -408,13 +425,13 @@ def main():
             and first["verifier"] == second["verifier"],
             "Two independent installed cold boots were not proved",
         )
-        finder = Finder(payload | {"verifier": first["verifier"]})
-        offline(target, payload, finder)
+        canaries = payload | {"verifier": first["verifier"]}
+        offline(target, payload, Finder(canaries))
         require(
             saved_payload(directory, owner_run, owner.load_ledger(owner_run)) == payload,
             "Powered-off recovery copies differ",
         )
-        count = public_artifacts(directory, finder, os.environ.get("NETBOOT_PUBLIC_ARTIFACTS"))
+        count = public_artifacts(directory, canaries)
         report = dict(
             run_id=run,
             boot_ids=[b["boot"] for b in boots],
