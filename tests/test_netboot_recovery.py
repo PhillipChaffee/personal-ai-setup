@@ -252,7 +252,7 @@ class Recovery(unittest.TestCase):
                 patch.object(auth, "hcloud", return_value={"wss_url": "wss://temporary-grant"}), \
                 patch.object(mac_prompt, "launch", side_effect=owner):
             with self.assertRaises(SystemExit):  # A window exit alone cannot approve a disk.
-                mac_prompt.main(["recover-netboot", str(self.run), str(DISK[1])])
+                self.mac.launch_recovery(self.run, DISK[1], mac_prompt.launch)
         self.assertGreaterEqual(calls.call_count, 2)
 
     def test_largest_supported_identifiers_fit_the_console(self):

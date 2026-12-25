@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from typing import Any
 
 OFFICIAL = "https://github.com/PhillipChaffee/personal-ai-setup.git"
 SKILL = Path(__file__).resolve().parents[1]
@@ -32,9 +33,10 @@ def git(directory: Path, *args: str, data: bytes = b"") -> str:
     return result.stdout.decode().strip()
 
 
-def original_revision(run: Path) -> str | None:
+def original_revision(run: Path, recovery_server: int | None = None) -> str | None:
     path = run / "ledger.json"
     if not path.exists() and not path.is_symlink():
+        require(recovery_server is None, "Recovery needs the original run ledger and server ID.")
         return None
     mode = run.lstat()
     require(stat.S_ISDIR(mode.st_mode) and mode.st_uid == os.getuid() and stat.S_IMODE(mode.st_mode) == 0o700,
@@ -45,11 +47,20 @@ def original_revision(run: Path) -> str | None:
         require(stat.S_ISREG(mode.st_mode) and mode.st_uid == os.getuid() and stat.S_IMODE(mode.st_mode) == 0o600
                 and mode.st_size <= 1_000_000, "Select the original private run ledger.")
         ledger = json.load(file)
+    require(isinstance(ledger, dict), "Invalid private run ledger.")
+    return ledger_revision(ledger, recovery_server)
+
+
+def ledger_revision(ledger: dict[str, Any], recovery_server: int | None) -> str:
     require(ledger.get("method") == "terraform-netboot",
             "Use the optical recovery instructions for an optical ledger. Check the original provisioning method.")
+    if recovery_server is not None:
+        require(recovery_server > 0 and type(ledger.get("server_id")) is int and ledger["server_id"] == recovery_server,
+                "Recovery server ID differs from the original run ledger.")
     value = ledger.get("runtime_rev")
-    require(value is None or isinstance(value, str), "Invalid runtime revision.")
-    return value if isinstance(value, str) else None
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{40}", value):
+        sys.exit("Missing or invalid original runtime revision. Restore the original pinned private ledger.")
+    return value
 
 
 def clean(checkout: Path, revision: str, cached: bool) -> None:
@@ -96,17 +107,20 @@ def main(direct: Path | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkout", type=Path, help="explicit clean trusted checkout containing the pinned commit")
     parser.add_argument("--cache", type=Path, default=Path.home() / ".cache/hetzner-brain/runtimes")
+    parser.add_argument("--recovery-server", type=int, help=argparse.SUPPRESS)
     parser.add_argument("command", choices=("render", "plan", "apply", "status", "destroy", "resume"))
     parser.add_argument("run", type=Path)
     parser.add_argument("flags", nargs=argparse.REMAINDER)
-    if len(sys.argv) >= 2 and sys.argv[-1] in ("-h", "--help") and sys.argv[1] in ("plan", "resume", "destroy", "apply"):
+    if len(sys.argv) == 3 and sys.argv[-1] in ("-h", "--help") and sys.argv[1] in ("plan", "resume", "destroy", "apply"):
         # Dispatch detailed option help from the pinned runtime without needing a run.
         sys.argv.insert(2, ".")
     args = parser.parse_args()
     source = args.checkout or direct
     if source is None and SKILL.relative_to(SKILL.parents[1]) == SLUG and (SKILL.parents[1] / ".git").exists():
         source = SKILL.parents[1]
-    pin = original_revision(args.run)
+    require(args.recovery_server is None or (args.command == "resume" and args.flags == ["--step", "recover"]),
+            "Use the recovery server selector only with the private disk-receipt step.")
+    pin = original_revision(args.run, args.recovery_server)
     if pin is None:
         if (SKILL / "runtime.rev").is_file():
             pin = (SKILL / "runtime.rev").read_text().strip()
@@ -122,7 +136,13 @@ def main(direct: Path | None = None) -> None:
     # The checkout was verified before the lifecycle program receives its cloud environment.
     code = ("import sys; from pathlib import Path; "
             "sys.path.insert(0, str(Path(sys.argv.pop(1)).parent)); import netboot; netboot.cli()")
-    os.execv(sys.executable, [sys.executable, "-IB", "-c", code, str(script), args.command, str(args.run), *args.flags])
+    env = os.environ.copy()
+    env.pop("BRAIN_RECOVERY_SERVER_ID", None)
+    if args.recovery_server is not None:
+        # All released runtimes enforce the ledger's immutable ID. Newer ones also
+        # recheck the compatibility command's explicit selection under run.lock.
+        env["BRAIN_RECOVERY_SERVER_ID"] = str(args.recovery_server)
+    os.execve(sys.executable, [sys.executable, "-IB", "-c", code, str(script), args.command, str(args.run), *args.flags], env)
 
 
 if __name__ == "__main__":

@@ -382,6 +382,26 @@ class Cli(RunFixture):
             socket_open = True
             self.cli("resume", "--step", "desktop")
             self.assertEqual(stage(), "desktop-verified")
+            paired = profile.read_text()
+            socket_open = False
+            with self.assertRaisesRegex(SystemExit, "No active"):
+                self.cli("resume", "--step", "desktop")
+            self.assertEqual(json.loads(self.cli("status"))["stage"], "setup-verified")
+            self.assertEqual(profile.read_text(), paired)
+            socket_open = True
+            self.cli("resume", "--step", "desktop")
+            profile.write_text(prior)
+            with self.assertRaises(SystemExit):
+                self.cli("resume", "--step", "desktop")
+            self.assertEqual(stage(), "setup-verified")
+            self.assertEqual(profile.read_text(), prior)
+            profile.write_text("{}")
+            with self.assertRaisesRegex(SystemExit, "pairing"):
+                self.cli("resume", "--step", "desktop")
+            self.assertEqual(profile.read_text(), "{}")
+            profile.write_text(paired)
+            self.cli("resume", "--step", "desktop")
+            self.assertEqual(stage(), "desktop-verified")
             self.inventory["server"][0]["status"] = "off"
             self.assertEqual(json.loads(self.cli("status"))["stage"], "unlock-required")
             with self.assertRaisesRegex(SystemExit, "running"):
@@ -405,6 +425,80 @@ class Cli(RunFixture):
         netboot.recovery.write_ledger(self.run, ledger)
         with patch.object(netboot.hetzner, "hcloud", side_effect=AssertionError), self.assertRaisesRegex(SystemExit, "revision"):
             self.cli("resume", "--step", "power-on")
+
+    def test_unversioned_run_cannot_acquire_a_revision_on_status(self):
+        self.cli("plan", *self.first)
+        ledger = netboot.recovery.load_ledger(self.run)
+        del ledger["runtime_rev"]
+        netboot.recovery.write_ledger(self.run, ledger)
+        before = (self.run / "ledger.json").read_bytes()
+        with patch.object(netboot, "binding", side_effect=AssertionError("cloud credential accessed")), \
+                patch.object(netboot, "tf", side_effect=AssertionError("Terraform accessed")), self.assertRaisesRegex(
+                    SystemExit, "revision"):
+            self.cli("status")
+        self.assertEqual((self.run / "ledger.json").read_bytes(), before)
+
+    def test_public_recovery_uses_original_runtime_and_checks_state_before_console(self):
+        self.awaiting_boot("created")
+        ctrl = self.parent / "portable"
+        shutil.copytree(netboot.SKILL.parent, ctrl)
+        pin = (ctrl / "runtime.rev").read_text().strip()
+        (ctrl / "runtime.rev").write_text("e" * 40)
+        ledger = netboot.recovery.load_ledger(self.run)
+        ledger["runtime_rev"] = pin
+        netboot.recovery.write_ledger(self.run, ledger)
+        home = self.parent / "isolated"
+        cache = home / ".cache/hetzner-brain/runtimes"
+        cache.mkdir(parents=True, mode=0o700)
+        checkout = cache / pin
+        git = shutil.which("git")
+        env = dict(PATH=os.environ["PATH"], HOME=str(home), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        for cmd in (["init", "--quiet", str(checkout)], ["fetch", "--quiet", "--depth=1", str(ROOT), pin],
+                    ["checkout", "--quiet", "--detach", pin]):
+            subprocess.run([git, *cmd], cwd=checkout if checkout.exists() else self.parent, env=env,
+                           check=True, capture_output=True)
+        calls = self.parent / "calls"
+        for tool in ("git", "terraform", "hcloud"):
+            path = self.parent / tool
+            path.write_text("#!" + sys.executable + "\nimport os, sys\nfrom pathlib import Path\n"
+                            + f"if {tool!r} == 'git' and 'fetch' not in sys.argv: os.execv({git!r}, [{git!r}, *sys.argv[1:]])\n"
+                            + f"with Path({str(calls)!r}).open('a') as out: out.write({tool!r} + chr(10))\n"
+                            + "sys.exit(1)\n")
+            path.chmod(0o700)
+        env.update(PATH=str(self.parent) + ":" + env["PATH"], HCLOUD_TOKEN="test-only")
+        def invoke(server):
+            calls.unlink(missing_ok=True)
+            entry = [sys.executable, "-B", str(ctrl / "scripts/mac_prompt.py")]
+            if sys.platform != "darwin":
+                # Exercise the same __main__ guard on Linux without launching Terminal.
+                entry = [sys.executable, "-IB", "-c", "import runpy,sys; from pathlib import Path; "
+                         "sys.argv.pop(0); sys.platform='darwin'; sys.path.insert(0,str(Path(sys.argv[0]).parent)); "
+                         "runpy.run_path(sys.argv[0],run_name='__main__')", str(ctrl / "scripts/mac_prompt.py")]
+            proc = subprocess.run([*entry, "recover-netboot", str(self.run), str(server)], cwd=self.parent,
+                                  env=env, capture_output=True)
+            self.assertNotEqual(proc.returncode, 0)
+            return calls.read_text().splitlines() if calls.exists() else []
+        before = (self.run / "ledger.json").read_bytes()
+        self.assertEqual(invoke(11), [])
+        self.assertEqual(invoke(10), ["terraform"])  # disputed state stops before hcloud/console
+        self.assertEqual((self.run / "ledger.json").read_bytes(), before)
+        checkout.rename(self.parent / "unavailable")
+        self.assertEqual(invoke(10), ["git"])
+        self.assertEqual((self.run / "ledger.json").read_bytes(), before)
+
+    def test_recovery_rechecks_requested_id_under_run_lock(self):
+        self.awaiting_boot("created")
+        self.inventory["server"][0]["status"] = "running"
+        before = (self.run / "ledger.json").read_bytes()
+        with patch.dict(os.environ, {"BRAIN_RECOVERY_SERVER_ID": "11"}), \
+                patch.object(netboot.hetzner, "hcloud", side_effect=AssertionError), \
+                patch.object(netboot, "tf", side_effect=AssertionError), self.assertRaisesRegex(SystemExit, "server ID"):
+            self.cli("resume", "--step", "recover")
+        self.assertEqual((self.run / "ledger.json").read_bytes(), before)
+        with patch.dict(os.environ, {"BRAIN_RECOVERY_SERVER_ID": "10"}), patch.object(sys, "platform", "darwin"), \
+                patch.object(netboot.recovery, "launch_recovery") as broker:
+            self.cli("resume", "--step", "recover")
+            broker.assert_called_once_with(self.run.resolve(), 10, netboot.mac_prompt.launch)
 
     @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
     def test_power_and_private_prompts_do_not_confirm_an_expired_receipt(self):

@@ -161,6 +161,10 @@ def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
             print(f"Server {server} is already running. Inspect its private console.")
         return
     require(ledger.get("power") == "running", "Wait for the running server. Inspect status before power-on.")
+    if step == "desktop" and ledger["stage"] == "desktop-verified":
+        # An interrupted recheck must preserve the pairing and invalidate the previous success.
+        ledger.update(stage="setup-verified", desktop_paired=True)
+        recovery.write_ledger(run, ledger)
     if step in ("unlock", "admin-password"):
         read_copies(run, ledger)
         if sys.platform == "linux":
@@ -199,10 +203,11 @@ def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
         profile = mac_desktop.PROFILE
         require(profile.is_file() and not profile.is_symlink(), "Initialize Desktop and inspect its settings.")
         if not any(mac_desktop.profile(profile.read_bytes()).get("externalGoosed", {}).values()):
+            require(not ledger.get("desktop_paired"), "Restore the original verified Desktop pairing before retrying.")
             mac_prompt.main(["connect", ip, pin, tls, "--identity-public", str(public)])
         subprocess.run([sys.executable, "-IB", str(SCRIPTS / "mac_desktop.py"), "verify", ip, tls],
                        check=True, env={k: v for k, v in os.environ.items() if k not in ("HCLOUD_TOKEN", "HCLOUD_CONTEXT")})
-        ledger["stage"] = "desktop-verified"
+        ledger.update(stage="desktop-verified", desktop_paired=True)
         recovery.write_ledger(run, ledger)
     print(f"Run {ledger['run_id']}, server {server}, {ledger['stage']}. No model request made.")
 

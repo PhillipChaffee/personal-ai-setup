@@ -143,8 +143,8 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     scripts = Path(__file__).resolve().parent
     if args.mode == "recover-netboot":
-        import netboot_recovery
-        netboot_recovery.launch_recovery(args.run, args.server, launch)
+        os.execv(sys.executable, [sys.executable, "-IB", str(scripts / "netboot_runtime.py"),
+                                 "--recovery-server", str(args.server), "resume", str(args.run), "--step", "recover"])
     elif args.mode == "identity":
         context = os.getenv("HCLOUD_CONTEXT", "")
         if (os.getenv("HCLOUD_TOKEN") or not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", context)

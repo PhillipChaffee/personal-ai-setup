@@ -434,11 +434,10 @@ def review(run: Path, ledger: Json, ids: dict[str, int], destroy: bool) -> Json:
 
 
 def operate(action: str, args: argparse.Namespace, run: Path, ledger: Json) -> None:
-    revision = runtime.git(ROOT, "rev-parse", "HEAD")
-    require(ledger.get("runtime_rev", revision) == revision, "Select the recorded runtime revision.")
+    revision = runtime.ledger_revision(ledger, args.recovery_server)
+    require(revision == runtime.git(ROOT, "rev-parse", "HEAD"), "Select the recorded runtime revision.")
     check_project(ledger)
     setup_module(run, ledger)
-    ledger["runtime_rev"] = revision
     selecting = action == "plan" or (action == "destroy" and not args.approve)
     ids = inspect_run(run, ledger, selecting or action == "status")
     if action == "status":
@@ -517,6 +516,8 @@ def main() -> None:
             cmd.add_argument("--identity", type=Path, help="owner's local age identity for first plan")
             cmd.add_argument("--recipient", help="matching public age recipient for first plan")
     args = parser.parse_args()
+    selected = os.environ.get("BRAIN_RECOVERY_SERVER_ID")
+    args.recovery_server = int(selected) if selected is not None else None
     os.umask(0o077)
     run = args.run_dir.absolute()
     resolved = run.resolve()
@@ -542,7 +543,8 @@ def main() -> None:
         operate(args.action, args, run, ledger)
     if args.action == "resume" and args.step == "recover":
         require(sys.platform == "darwin", "Use the owner's foreground Mac for the recovery handoff.")
-        recovery.launch_recovery(run, ledger["server_id"], mac_prompt.launch)
+        server = args.recovery_server if args.recovery_server is not None else ledger["server_id"]
+        recovery.launch_recovery(run, server, mac_prompt.launch)
 
 
 def cli() -> None:
