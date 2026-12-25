@@ -223,7 +223,13 @@ def main():
     case, media, results = sys.argv[1:]
     require(case in {"encrypted-root", *REASONS}, "Unknown storage case")
     require(
-        sys.platform == "linux" and set(os.listdir("/sys/class/net")) == {"lo"},
+        sys.platform == "linux"
+        and {
+            name
+            for _, name in socket.if_nameindex()
+            if int(Path("/sys/class/net", name, "flags").read_text(), 16) & 1
+        }
+        == {"lo"},
         "Run in a Linux network namespace or container with only loopback enabled",
     )
     require(sys.flags.optimize == 0, "Run Python with assertions enabled")
