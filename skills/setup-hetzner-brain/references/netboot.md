@@ -72,7 +72,16 @@ brain resume "$RUN" --step desktop
 
 Initialize Goose Desktop once and quit it for a new pairing. The helper verifies the installed configuration, both private listeners and the server certificate. It pairs a blank external backend, preserves existing pairings, and checks the authorized peer, pinned TLS, authenticated ACP initialization, `/data/goose` and an active connection from Goose Desktop. A healthy socket alone cannot verify Desktop. On an external-backend warning choose **Quit**. After any failure check the original pairing and private service before sending. See [manual pairing and Linux checks](console.md).
 
-After a failed Desktop recheck, restore the original external profile and its connection, then repeat `brain resume "$RUN" --step desktop`. The corrected runtime returns a previously verified pairing to `setup-verified` until Desktop passes again. Earlier pinned runtimes can still show their last successful stage after a failure. Require a fresh successful live verification before using chat.
+On an already proven installation, `verify-guest`, `together` and `desktop` start a fresh check. Use the stage and boot ID from `status` to see how far that attempt got.
+
+| Current stage | Evidence from the latest check |
+| --- | --- |
+| `recheck-pending` | The check started. The boot ID is empty until the guest and its storage pass. An interruption before SSH proof leaves this stage. |
+| `installed` | The guest and encrypted disk passed on the reported boot. A public Goose listener or changed TLS fingerprint leaves this stage. |
+| `setup-verified` | Setup, current boot, both private listeners and the saved TLS fingerprint passed. A rejected Desktop profile, failed ACP check or missing Desktop socket leaves this stage. |
+| `desktop-verified` | The same remote pairing passed the authenticated Desktop check and the Desktop process has an active socket to that brain. |
+
+The original `receipt-pending` installation keeps its receipt status until the ACK or independent installed proof resolves it. An observed power-off of a previously verified guest calls for unlock. After a failed Desktop check, preserve the pairing, restore the service or original external profile as indicated, and repeat `brain resume "$RUN" --step desktop`. Earlier pinned runtimes can retain historical stages after a failure. Require a fresh successful live verification before using chat.
 
 After a reboot, unlock once, re-run guest proof and reverify the same Desktop pairing. Status shows the last observed stage and boot ID. An observed power-off requires fresh proof. Live model and conversation tests require separate bounded billing approval. Follow the release acceptance checks before promoting this experimental route.
 
