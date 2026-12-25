@@ -490,3 +490,46 @@ with patch("subprocess.run", side_effect=setfont), installer.console_font(direct
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 1)
                 self.assertTrue((Path(tmp) / "restored").is_file())
+
+    def test_signal_at_each_vt_change_restores_console_and_terminal(self):
+        from contextlib import ExitStack
+        import errno
+        import pty
+        import signal
+        import termios
+        from unittest.mock import patch
+
+        guest = self.guest
+        binding = ("test-run", 123, "disk", 12884901888)
+        for boundary, sig in ((0x5606, signal.SIGTERM), (0x560B, signal.SIGHUP)):
+            with self.subTest(boundary=boundary), ExitStack() as resources:
+                master, slave = pty.openpty()
+                resources.callback(os.close, master)
+                resources.callback(os.close, slave)
+                previous = termios.tcgetattr(slave)
+                active, locked = 1, False
+                descriptor = os.dup(slave)
+
+                def ioctl(fd, operation, argument=None, *, boundary=boundary, sig=sig):
+                    nonlocal active, locked
+                    if operation == 0x5606 and not locked:
+                        active = argument
+                    elif operation == 0x560B:
+                        locked = True
+                    elif operation == 0x560C:
+                        locked = False
+                    if operation == boundary and active == 8 and argument != 1:
+                        os.kill(os.getpid(), sig)
+
+                resources.callback(signal.signal, sig, signal.signal(sig, guest.interrupted))
+                resources.enter_context(patch.object(Path, "read_text", return_value="tty1"))
+                resources.enter_context(patch.object(guest, "Session")).return_value.inventory = binding
+                resources.enter_context(patch.object(os, "open", return_value=descriptor))
+                resources.enter_context(patch.object(guest.fcntl, "ioctl", side_effect=ioctl))
+                with self.assertRaisesRegex(SystemExit, "Installer interrupted"):
+                    guest.authorize(*binding, RECIPIENT, lambda: binding)
+                self.assertEqual(termios.tcgetattr(slave), previous)
+                with self.assertRaises(OSError) as closed:
+                    os.fstat(descriptor)
+                self.assertEqual(closed.exception.errno, errno.EBADF)
+                self.assertEqual((active, locked), (1, False))

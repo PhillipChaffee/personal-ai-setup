@@ -28,6 +28,7 @@ CONFIG = Path("/autoinstall.yaml")
 Inventory = tuple[str, int, str, int]
 OFFER = b"BRAIN-NETBOOT/1 "
 ACK = b"BRAIN-ACCEPTED/1 "
+INTERRUPTS = (signal.SIGHUP, signal.SIGTERM)
 
 
 def install_recovery_tools() -> None:
@@ -105,6 +106,16 @@ def configure_receipt_input(fd: int) -> None:
 
 
 @contextmanager
+def defer_interrupts() -> Iterator[None]:
+    """Install the cleanup callback before a pending termination can unwind."""
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, INTERRUPTS)
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
+@contextmanager
 def console_font(directory: Path) -> Iterator[None]:
     saved = directory / "original.psf"
     command = ["setfont", "-C", "/dev/tty8"]
@@ -127,17 +138,20 @@ def authorize(run_id: str, server_id: int, disk_serial: str, disk_bytes: int,
     if not re.fullmatch(r"tty[1-9][0-9]*", original) or original == "tty8":
         raise SystemExit("The dedicated recovery console is unavailable.")
     with ExitStack() as cleanup:
-        fd = os.open("/dev/tty8", os.O_RDWR | os.O_NOCTTY)
-        cleanup.callback(os.close, fd)
+        with defer_interrupts():
+            fd = os.open("/dev/tty8", os.O_RDWR | os.O_NOCTTY)
+            cleanup.callback(os.close, fd)
         fcntl.ioctl(fd, termios.TIOCEXCL)
         settings = termios.tcgetattr(fd)
         cleanup.callback(termios.tcsetattr, fd, termios.TCSAFLUSH, settings)
         configure_receipt_input(fd)
-        fcntl.ioctl(fd, 0x5606, 8)  # VT_ACTIVATE
-        cleanup.callback(fcntl.ioctl, fd, 0x5606, int(original[3:]))
+        with defer_interrupts():
+            fcntl.ioctl(fd, 0x5606, 8)  # VT_ACTIVATE
+            cleanup.callback(fcntl.ioctl, fd, 0x5606, int(original[3:]))
         fcntl.ioctl(fd, 0x5607, 8)  # VT_WAITACTIVE
-        fcntl.ioctl(fd, 0x560B)  # VT_LOCKSWITCH
-        cleanup.callback(fcntl.ioctl, fd, 0x560C)  # VT_UNLOCKSWITCH
+        with defer_interrupts():
+            fcntl.ioctl(fd, 0x560B)  # VT_LOCKSWITCH
+            cleanup.callback(fcntl.ioctl, fd, 0x560C)  # VT_UNLOCKSWITCH
         cleanup.callback(os.write, fd, b"\033[0m\033[2J\033[H\033[?25h")
         if active.read_text().strip() != "tty8":
             raise SystemExit("The recovery console changed.")
@@ -445,7 +459,7 @@ def interrupted(signum: int, frame: FrameType | None) -> NoReturn:
 
 
 def handle_interrupts() -> None:
-    for sig in (signal.SIGHUP, signal.SIGTERM):
+    for sig in INTERRUPTS:
         signal.signal(sig, interrupted)
 
 
