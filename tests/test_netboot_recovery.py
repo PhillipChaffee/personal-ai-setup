@@ -62,6 +62,25 @@ class Recovery(unittest.TestCase):
                                 lambda: self.frame, self.submit, lambda *_: consent,
                                 lambda: None)
 
+    def test_cloud_write_pending_blocks_new_or_resumed_recovery(self):
+        for stage in ("created", "receipt-pending"):
+            for action in ("apply", "destroy"):
+                ledger = dict(self.ledger, stage=stage, write_pending=action)
+                with self.subTest(stage=stage, action=action), self.assertRaisesRegex(SystemExit, "cloud write"):
+                    self.mac.check_scope(ledger, DISK[1])
+                with patch.object(self.mac.hetzner, "hcloud", side_effect=AssertionError), self.assertRaisesRegex(
+                        SystemExit, "cloud write"):
+                    self.mac.check_live(ledger, DISK[1])
+
+    def test_cloud_write_begun_during_consent_blocks_receipt_at_locked_recheck(self):
+        def consent(*_):
+            self.mac.write_ledger(self.run, dict(self.ledger, write_pending="destroy"))
+            return True
+        with self.assertRaisesRegex(SystemExit, "cloud write"):
+            self.mac.recover(self.ledger, self.run, DISK[1], self.backup, lambda: self.frame, self.submit, consent,
+                             lambda: self.fail("Reached private recheck during retirement"))
+        self.assertEqual(self.writes, [])
+
     def test_receipt_requires_recovery_and_matching_disk(self):
         wrong, _ = self.key("other.agekey")
         for field, bad in (("identity_file", str(wrong)), ("run_id", "trial-2"),

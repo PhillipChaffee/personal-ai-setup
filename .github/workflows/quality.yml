@@ -41,6 +41,7 @@ jobs:
       - run: terraform fmt -check -recursive terraform/hetzner
       - run: terraform -chdir=terraform/hetzner init -input=false -backend=false -lockfile=readonly
       - run: terraform -chdir=terraform/hetzner validate
+      - run: python3 -B -m unittest discover -s tests -p test_netboot_lifecycle.py
       - name: Test the mocked apply and unchanged second plan
         run: |
           terraform -chdir=terraform/hetzner test -json -verbose > "$RUNNER_TEMP/terraform-test.jsonl"

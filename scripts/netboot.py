@@ -1,6 +1,7 @@
 """Plan, apply, inspect or destroy one fresh Terraform-managed Hetzner brain."""
 import argparse
 from decimal import InvalidOperation
+import fcntl
 import hashlib
 import hmac
 import ipaddress
@@ -183,20 +184,30 @@ def reconcile(ledger: Json, live: Inventory, state: dict[str, int]) -> dict[str,
         started = ledger.get("started_creates")
         if started and set(started) <= set(state):
             ledger.update(stage="partial", write_pending=None)
+    elif (ledger.get("write_pending") == "apply" and ledger.get("prewrite_rejection")
+          and not state and current == ledger["initial_inventory"]):
+        ledger.pop("review", None)
+        ledger.update(stage="prepared", write_pending=None)
     if retiring and not state and current == ledger["initial_inventory"]:
         ledger.update(stage="destroyed", write_pending=None)
     return missing
 
 
-def record_create_events(run: Path, ledger: Json, output: bytes, returncode: int) -> None:
-    """Record positive Terraform IDs and whether a normally exited apply started other creates."""
-    if returncode not in (0, 1):
-        return
-    events = [json.loads(line) for line in output.splitlines()]
+def record_create_events(run: Path, ledger: Json, output: bytes, returncode: int | None) -> None:
+    """Interrupted streams prove individual completed IDs; only terminal streams prove which requests started."""
+    terminal = returncode in (0, 1)
+    events = []
+    for line in output.splitlines():
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            terminal = False
+            break
     if not events or events[0].get("type") != "version" or events[0].get("terraform") != "1.16.2":
         return
-    if returncode and not any(e.get("diagnostic", {}).get("severity") == "error" for e in events):
-        return
+    errors = [e["diagnostic"] for e in events if e.get("diagnostic", {}).get("severity") == "error"]
+    if returncode == 1 and not errors:
+        terminal = False
     kind_by_address = {addr: kind for kind, addr in ADDRESSES.items()}
     started: set[str] = set()
     for event in events:
@@ -213,7 +224,13 @@ def record_create_events(run: Path, ledger: Json, output: bytes, returncode: int
             field = kind_by_address[addr] + "_id"
             require(number > 0 and ledger.get(field, number) == number, "Terraform reported a different ID.")
             ledger[field] = number
-    ledger["started_creates"] = sorted(started)
+    if terminal:
+        ledger["started_creates"] = sorted(started)
+        # These saved-plan checks run before the graph can submit a provider request.
+        if (returncode == 1 and len(errors) == len(events) - 1 and errors
+                and all(e.get("summary") in ("Saved plan is stale", "Saved plan does not apply to the given state",
+                                             "Error acquiring the state lock") for e in errors)):
+            ledger["prewrite_rejection"] = True
     recovery.write_ledger(run, ledger)
 
 
@@ -224,8 +241,13 @@ def tf(run: Path, *args: str, journal: Json | None = None) -> str:
            if key in os.environ}
     env.update(HOME=str(run), TF_CLI_CONFIG_FILE=os.devnull, TF_INPUT="0", CHECKPOINT_DISABLE="1",
                TF_DATA_DIR=str(run / "tf-data"), TF_IN_AUTOMATION="1")
-    result = subprocess.run(["terraform", f"-chdir={run / 'terraform'}", *args],
-                            env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
+    try:
+        result = subprocess.run(["terraform", f"-chdir={run / 'terraform'}", *args],
+                                env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
+    except subprocess.TimeoutExpired as error:
+        if journal is not None and error.output:
+            record_create_events(run, journal, error.output, None)
+        raise
     if journal is not None:
         record_create_events(run, journal, result.stdout, result.returncode)
     if result.returncode:
@@ -324,7 +346,8 @@ def setup_module(run: Path, ledger: Json) -> None:
     workspace.mkdir(exist_ok=True)
     for path in workspace.iterdir():
         require(path.is_file() and not path.is_symlink() and
-                (path.name in MODULE_FILES or path.name in ("terraform.tfstate", "terraform.tfstate.backup")),
+                (path.name in MODULE_FILES or path.name in ("terraform.tfstate", "terraform.tfstate.backup",
+                                                            ".terraform.tfstate.lock.info")),
                 "Unexpected file or state lock in the Terraform workspace.")
     for name in MODULE_FILES:
         local, source = workspace / name, MODULE / name
@@ -341,19 +364,27 @@ def setup_module(run: Path, ledger: Json) -> None:
 
 
 def inspect_run(run: Path, ledger: Json, allow_import: bool) -> dict[str, int]:
-    live = inventory()
-    ids = state_ids(run)
-    missing = reconcile(ledger, live, ids)
-    if missing:
-        require(allow_import, "State recovery needed. Run status, then review a new plan.")
-        ledger.pop("review", None)
+    # The local backend locks the state inode with POSIX fcntl. Its .lock.info
+    # is diagnostic metadata and can survive the process which held the lock.
+    state_path = run / "terraform/terraform.tfstate"
+    fd = os.open(state_path, os.O_CREAT | os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, "rb") as state:
+        require(stat.S_ISREG(os.fstat(state.fileno()).st_mode), "Expected a regular Terraform state file.")
+        try:
+            fcntl.lockf(state, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except (BlockingIOError, PermissionError):
+            raise SystemExit("An active Terraform writer holds the local state. Resume when it exits.") from None
+        ids = state_ids(run)
+        missing = reconcile(ledger, inventory(), ids)
+        if missing:
+            require(allow_import, "State recovery needed. Run status, then review a new plan.")
+            ledger.pop("review", None)
         recovery.write_ledger(run, ledger)
+    if missing:
         for addr, number in missing.items():
             tf(run, "import", "-input=false", "-lock-timeout=10s", f"-var-file={run / 'inputs.json'}",
                addr, str(number))
-        ids = state_ids(run)
-        require(not reconcile(ledger, inventory(), ids), "Import incomplete. Inspect the run.")
-    recovery.write_ledger(run, ledger)
+        return inspect_run(run, ledger, allow_import=False)
     return ids
 
 
@@ -432,6 +463,7 @@ def operate(action: str, args: argparse.Namespace, run: Path, ledger: Json) -> N
     ledger["approved_" + action] = saved
     ledger.pop("review")
     ledger.pop("started_creates", None)
+    ledger.pop("prewrite_rejection", None)
     recovery.write_ledger(run, ledger)
     tf(run, "apply", "-json", "-input=false", "-lock-timeout=10s", str(plan),
        journal=None if destroy else ledger)

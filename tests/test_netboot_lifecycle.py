@@ -140,6 +140,7 @@ class Cli(RunFixture):
         self.pub.write_text(self.PUBLIC + " owner\n")
         self.first = ["--run-id", "test", "--project", "trial", "--ssh-public-key", str(self.pub),
                       "--recipient", "age1" + "q" * 58, "--identity", str(self.parent / "identity")]
+        self.real_tf = netboot.tf
         context = ExitStack()
         self.addCleanup(context.close)
         context.enter_context(patch.dict(os.environ, {"HCLOUD_TOKEN": "test-only", "HCLOUD_CONTEXT": ""}))
@@ -277,6 +278,111 @@ class Cli(RunFixture):
         self.ids = dict(self.state)
         self.assertIn("created", self.cli("status"))
         self.assertEqual(self.cli("plan").count("no-op"), 3)
+
+    def test_timeout_prefix_preserves_verified_id_without_a_complete_start_set(self):
+        import json
+        import subprocess
+
+        self.cli("plan", *self.first)
+        hook = {"resource": {"addr": netboot.ADDRESSES["firewall"]}, "action": "create"}
+        lines = [{"type": "version", "terraform": "1.16.2"}, {"type": "apply_start", "hook": hook},
+                 {"type": "apply_complete", "hook": dict(hook, id_key="id", id_value="20")}]
+        output = ("\n".join(map(json.dumps, lines)) + '\n{"type":"apply_sta').encode()
+        def timed_out(run, cmd, *flags, journal=None):
+            if cmd == "apply":
+                with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("terraform", 600, output=output)):
+                    return self.real_tf(run, cmd, *flags, journal=journal)
+            return self.terraform(run, cmd, *flags, journal=journal)
+        with patch.object(netboot, "tf", side_effect=timed_out), self.assertRaises(subprocess.TimeoutExpired):
+            self.cli("apply", "--approve", self.approve())
+        self.assertEqual(netboot.recovery.load_ledger(self.run).get("firewall_id"), 20)
+        self.inventory["firewall"] = [dict(self.created["firewall"][0], applied_to=[])]
+        status = json.loads(self.cli("status"))
+        self.assertEqual(self.ids, state(("firewall", 20)))
+        self.assertEqual(status["write_pending"], "apply")
+        with self.assertRaisesRegex(SystemExit, "unresolved"):
+            self.cli("destroy")
+
+    def test_unclassified_failure_with_no_starts_keeps_empty_run_paused(self):
+        import json
+
+        self.cli("plan", *self.first)
+        ledger = netboot.recovery.load_ledger(self.run)
+        ledger.update(write_pending="apply")
+        events = [{"type": "version", "terraform": "1.16.2"},
+                  {"type": "diagnostic", "diagnostic": {"severity": "error", "summary": "Connection interrupted"}}]
+        netboot.record_create_events(self.run, ledger, b"\n".join(json.dumps(e).encode() for e in events), 1)
+        with self.assertRaisesRegex(SystemExit, "unresolved"):
+            self.cli("plan")
+
+    def test_terminal_prewrite_rejection_requires_clean_state_inventory_and_fresh_review(self):
+        import json
+        import subprocess
+
+        self.cli("plan", *self.first)
+        old_code = self.approve()
+        def stale(run, cmd, *flags, journal=None):
+            if cmd == "apply":
+                events = [{"type": "version", "terraform": "1.16.2"}, {"type": "diagnostic", "diagnostic":
+                          {"severity": "error", "summary": "Saved plan is stale"}}]
+                output = ("\n".join(map(json.dumps, events)) + "\n").encode()
+                with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1, output)):
+                    return self.real_tf(run, cmd, *flags, journal=journal)
+            return self.terraform(run, cmd, *flags, journal=journal)
+        with patch.object(netboot, "tf", side_effect=stale), self.assertRaises(SystemExit):
+            self.cli("apply", "--approve", old_code)
+        self.inventory["volume"] = [{"id": 99}]
+        with self.assertRaisesRegex(SystemExit, "inventory"):
+            self.cli("plan")
+        self.inventory["volume"] = []
+        self.ids = state(("firewall", 20))
+        with self.assertRaises(SystemExit):
+            self.cli("plan")
+        self.ids = {}
+        with self.assertRaises(SystemExit):
+            self.cli("apply", "--approve", old_code)
+        self.cli("plan")
+        self.assertNotEqual(old_code, self.approve())
+        self.assertEqual(self.applied, [])
+
+    def test_native_backend_lock_blocks_active_writer_and_allows_stale_metadata(self):
+        import shutil
+        import signal
+        import subprocess
+        import time
+
+        if not shutil.which("terraform"):
+            self.skipTest("Requires Terraform for the real local-backend lock.")
+        self.cli("plan", *self.first)
+        workspace = self.run / "terraform"
+        helper = self.parent / "builtin"
+        helper.mkdir()
+        (helper / "main.tf").write_text('resource "terraform_data" "hold" {\n'
+                                        'provisioner "local-exec" { command = "sleep 10" }\n}\n')
+        env = dict(PATH=os.environ["PATH"], HOME=str(helper), CHECKPOINT_DISABLE="1", TF_CLI_CONFIG_FILE=os.devnull)
+        args = ["terraform", f"-chdir={helper}", "apply", "-auto-approve", f"-state={workspace / 'terraform.tfstate'}"]
+        lock_info = workspace / ".terraform.tfstate.lock.info"
+        with subprocess.Popen(args, env=env, start_new_session=True, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as child:
+            try:
+                deadline = time.monotonic() + 5
+                while not lock_info.exists() and time.monotonic() < deadline and child.poll() is None:
+                    time.sleep(.03)
+                self.assertTrue(lock_info.is_file())
+                with self.assertRaisesRegex(SystemExit, "active Terraform writer"):
+                    self.cli("status")
+            finally:
+                if child.poll() is None:
+                    os.killpg(child.pid, signal.SIGKILL)
+                child.communicate(timeout=5)
+        self.assertTrue(lock_info.is_file())
+        self.assertIn("planned", self.cli("status"))
+        subprocess.run(["terraform", f"-chdir={helper}", "plan", "-input=false",
+                        f"-state={workspace / 'terraform.tfstate'}"], env=env, check=True, capture_output=True, timeout=10)
+        lock_info.unlink(missing_ok=True)
+        lock_info.symlink_to(self.pub)
+        with self.assertRaises(SystemExit):
+            self.cli("status")
 
     def test_duplicate_owner_key_blocks_first_plan(self):
         self.inventory["ssh_key"] = [{"name": "previous-key", "public_key": self.PUBLIC + " old comment",

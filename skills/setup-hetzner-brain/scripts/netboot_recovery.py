@@ -102,6 +102,7 @@ def decrypt_saved(path: Path, identity: Path) -> dict[str, Any]:
 
 
 def check_scope(ledger: Ledger, server: int) -> None:
+    require(ledger.get("write_pending") is None, "Reconcile the pending cloud write before disk recovery.")
     require(ledger.get("method") == "terraform-netboot" and ledger.get("stage") in ("created", "receipt-pending")
             and type(server) is int and server > 0 and ledger.get("server_id") == server
             and re.fullmatch("[a-z0-9][a-z0-9-]{0,47}", ledger.get("run_id", "")),
@@ -223,7 +224,9 @@ def recover(ledger: Ledger, run: Path, server: int, backup: Path, read: Callable
     if observed == frame:
         require(consent(serial, size), "Disk erasure declined. No receipt submitted.")
     with exclusive(run / "run.lock"):
-        require(load_ledger(run) == ledger, "The project ledger changed during recovery.")
+        current = load_ledger(run)
+        check_scope(current, server)
+        require(current == ledger, "The project ledger changed during recovery.")
         recheck()
         require(verify_copies(primary, backup, identity, cipher, payload) == copies,
                 "A saved recovery file was replaced during confirmation.")
