@@ -14,6 +14,8 @@ brain status "$RUN"
 
 For a new run the launcher reads the full commit in the trusted skill's `runtime.rev`. On resume it selects the original ledger's `runtime_rev`, including after a skill upgrade. It verifies the detached checkout before the cloud program receives credentials. A copied skill can use its private runtime cache or fetch the pin from the official repository. From a trusted checkout the equivalent entry point is `python3 -IB /absolute/path/to/repo/scripts/netboot.py`. An older clone in the current directory provides no authority.
 
+**An existing ledger with a missing or invalid `runtime_rev` stops before cloud access.** Preserve the run directory, Terraform state and both encrypted copies. Restore the owner's original private ledger backup containing the full recorded revision for this same project, run and numeric server ID. Then run status again. If the run predates revision recording and no such backup exists, keep the files intact for a separate provenance review. A checkout, current skill pin, branch HEAD or visible VM cannot establish which revision created the run. Never fill that field from a candidate release or start another installation to recover the old one.
+
 For offline use, pass `--checkout /absolute/path/to/clean/trusted/release` **before** the command. Its Git objects must contain the pinned commit. A changed checkout or unavailable pin requires a clean, verified release or access to the official pin. Preserve the owner's clone. When publishing a skill, keep the exact signed runtime commit reachable from a durable official ref.
 
 Use the original project's `HCLOUD_TOKEN` from the environment with `HCLOUD_CONTEXT` unset. Keep the token out of chat, command arguments, Terraform variables and Terminal prompts. Check the reported project, run ID, numeric server and firewall IDs, both primary IP IDs and addresses. Status reconciles proven live IDs to Terraform state. An unresolved write, unknown candidate, changed attachment, lost state without proof, or project mismatch requires investigation. Never retry a purchase on the strength of a name or a running server.
@@ -44,6 +46,8 @@ Run the first command on a fresh private directory. Present the saved plan, proj
 | `disk-approved`, guest installing | Poll status on the same run. Wait for power-off. Never reload an installer or repeat erasure to hurry installation. |
 | Retired run or pending destruction | Keep recovery and installation stopped. Reconcile retirement with the original state. |
 
+The existing `mac_prompt.py recover-netboot RUN_DIR SERVER_ID` command checks the supplied numeric ID against the original ledger, selects that ledger's pinned runtime and runs the same reconciled recovery step.
+
 ## Private unlock and installed proof
 
 1. If the recorded server is off after disk confirmation or a pending receipt, use `brain resume "$RUN" --step power-on`, then `brain status "$RUN"`. Check the actual numeric server in the authenticated Hetzner web console.
@@ -67,6 +71,8 @@ brain resume "$RUN" --step desktop
 ```
 
 Initialize Goose Desktop once and quit it for a new pairing. The helper verifies the installed configuration, both private listeners and the server certificate. It pairs a blank external backend, preserves existing pairings, and checks the authorized peer, pinned TLS, authenticated ACP initialization, `/data/goose` and an active connection from Goose Desktop. A healthy socket alone cannot verify Desktop. On an external-backend warning choose **Quit**. After any failure check the original pairing and private service before sending. See [manual pairing and Linux checks](console.md).
+
+After a failed Desktop recheck, restore the original external profile and its connection, then repeat `brain resume "$RUN" --step desktop`. The corrected runtime returns a previously verified pairing to `setup-verified` until Desktop passes again. Earlier pinned runtimes can still show their last successful stage after a failure. Require a fresh successful live verification before using chat.
 
 After a reboot, unlock once, re-run guest proof and reverify the same Desktop pairing. Status shows the last observed stage and boot ID. An observed power-off requires fresh proof. Live model and conversation tests require separate bounded billing approval. Follow the release acceptance checks before promoting this experimental route.
 
