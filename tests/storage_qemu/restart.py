@@ -90,24 +90,30 @@ def additions(previous):
     return b"\n".join(after)
 
 
-def main(evidence):
+def forbid_storage_start(log):
+    ensure(not re.search(rb"start: subiquity/(?:Early/run|Install/install/curtin_install)(?:/|:)", log))
+
+
+def main(evidence, pinned):
     expected = re.search(r"\bbrain.source=([0-9a-f-]{36})\b", Path("/proc/cmdline").read_text())
     ensure(
         expected
         and re.fullmatch(r"QA-[a-f0-9]{12}", output("lsblk", "-dno", "SERIAL", DISK).decode().strip())
     )
     published()
+    ensure(pinned())
     # Do not exercise a legacy profile lacking the independent production stop source.
     ensure(STOP.is_file() and b"Disk approval already consumed" in STOP.read_bytes())
     first = output("systemctl", "show", "-p", "InvocationID", "--value", UNIT).decode().strip()
     ensure(re.fullmatch("[0-9a-f]{32}", first))
     output("systemctl", "stop", UNIT)
+    ensure(pinned())
     ensure(subprocess.run(["systemctl", "is-active", "--quiet", UNIT]).returncode != 0)
-    # Check the actual persistent loss of the Debian root, independently of cached udev links.
-    signature = subprocess.run(["blkid", "-p", "-s", "UUID", "-o", "value", "/dev/vda1"], capture_output=True)
-    table = json.loads(output("sfdisk", "--json", DISK))["partitiontable"]["partitions"]
-    lost_partition = all(part["node"] != "/dev/vda1" for part in table)
-    ensure(lost_partition or signature.returncode != 0 or signature.stdout.strip() != expected[1].encode())
+    # sfdisk omits the partition array for an empty GPT.
+    output("udevadm", "settle")
+    table = json.loads(output("sfdisk", "--json", DISK))["partitiontable"]
+    ensure(table["label"] == "gpt" and not table.get("partitions", []))
+    ensure(not Path("/dev/vda1").exists())
     before = disk_digest()
     previous = {(s.st_dev, s.st_ino): s.st_size for p in log_files() for s in [p.stat()]}
     cursor = (
@@ -137,12 +143,7 @@ def main(evidence):
             "cat",
         )
         combined = latest + b"\n" + journal
-        ensure(
-            not any(
-                token in combined
-                for token in (b"start: subiquity/Early/run", b"start: subiquity/Install/curtin_install")
-            )
-        )
+        forbid_storage_start(combined)
         return (
             b"AutoinstallValidationError" in combined or b"core_validation: FAIL" in combined
         ) and PROFILE.read_bytes() == STOP.read_bytes()

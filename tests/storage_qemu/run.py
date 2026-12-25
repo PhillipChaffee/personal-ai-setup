@@ -155,7 +155,7 @@ def recovery(vm, directory, owner_run, ledger, stale):
     return saved_payload(directory, owner_run, saved)
 
 
-def cold_boot(vm, payload, binding):
+def cold_boot(vm, payload, binding, public_key):
     wait(lambda: vm.alive() and vm.monitor.exists(), "QMP did not start", 30)
     vm.verify(SIZE)
     vm.prompt(
@@ -192,7 +192,12 @@ def cold_boot(vm, payload, binding):
             )
             sock.sendall(
                 json.dumps(
-                    {"scanner": (HERE / "scan.py").read_bytes().hex(), "needles": payload, "binding": binding}
+                    {
+                        "scanner": (HERE / "scan.py").read_bytes().hex(),
+                        "needles": payload,
+                        "binding": binding,
+                        "ssh_key": public_key,
+                    }
                 ).encode()
                 + b"\n"
             )
@@ -342,9 +347,18 @@ def main():
                     3600,
                 )
                 if old_receipt:
+                    require(
+                        "QA stale failure error commands completed"
+                        in vm.observation.read_text().splitlines(),
+                        "Stale failure evidence collection started before error-command completion",
+                    )
                     live_scan = scan_rejected(vm, payload | {"old_receipt": old_receipt})
             else:
                 vm.poweroff(7200)
+                require(
+                    "QA approved gendisk pin verified" in vm.observation.read_text().splitlines(),
+                    "Missing live proof of the approved systemd disk descriptor",
+                )
         if case == "same-live-restart":
             with raw_image(target) as raw, raw.open("rb") as image:
                 digest = hashlib.sha256()
@@ -383,7 +397,9 @@ def main():
         for number in (1, 2):
             with Machine(run, server, serial, target, "cold-" + str(number)) as vm:
                 binding = {key: ledger[key] for key in ("run_id", "server_id", "disk_serial", "disk_bytes")}
-                boots.append(cold_boot(vm, payload, binding))
+                boots.append(
+                    cold_boot(vm, payload, binding, (directory / "synthetic.pub").read_text().split()[:2])
+                )
         first, second = boots
         require(
             first["boot"] != second["boot"]

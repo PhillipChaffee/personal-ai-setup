@@ -142,9 +142,30 @@ def installed(port):
         and nodes[0]["serial"] == binding["disk_serial"]
         and nodes[0]["size"] == binding["disk_bytes"]
     )
+    import yaml
+
+    disk_path = "/dev/" + nodes[0]["name"]
+    props = dict(
+        row.split("=", 1)
+        for row in output("udevadm", "info", "-q", "property", "-n", disk_path).decode().splitlines()
+    )
+    saved = Path("/var/log/installer/curtin-install/subiquity-partitioning.conf")
+    storage = yaml.safe_load(saved.read_bytes())["storage"]
+    check(storage["version"] == 2)
+    physical = [a for a in storage["config"] if a["type"] in ("disk", "partition")]
+    disks = [a for a in physical if a["type"] == "disk"]
+    check(len(disks) == 1 and disks[0]["path"] == disk_path and disks[0]["serial"] == props["ID_SERIAL"])
+    check(all(a.get("wipe") in (None, False, "", "false", "no", "off", "0") for a in physical))
     release = Path("/etc/os-release").read_text().splitlines()
     check("ID=ubuntu" in release and 'VERSION_ID="24.04"' in release)
     check(b"sudo" in output("id", "-nG", "brainadmin").split())
+    expected_key = from_scan["ssh_key"]
+    check(len(expected_key) == 2 and expected_key[0] == "ssh-ed25519")
+    keys = Path("/home/brainadmin/.ssh/authorized_keys").read_text().splitlines()
+    check(
+        [line.split()[:2] for line in keys if line.strip() and not line.lstrip().startswith("#")]
+        == [expected_key]
+    )
     check(output("systemctl", "is-enabled", "brain-setup.service").strip() == b"enabled")
     check(Path("/opt/brain-setup/scripts/first-boot.sh").is_file())
     output("bash", "/opt/brain-setup/scripts/check-storage.sh")
