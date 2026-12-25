@@ -98,6 +98,9 @@ def main(argv: list[str] | None = None) -> None:
     identity.add_argument("server", type=int)
     identity.add_argument("iso", type=int)
     identity.add_argument("label")
+    recovery = modes.add_parser("recover-netboot")
+    recovery.add_argument("run", type=Path)
+    recovery.add_argument("server", type=int)
     for mode in ("together", "pair", "connect"):
         remote = modes.add_parser(mode)
         remote.add_argument("ip", type=ipaddress.IPv4Address)
@@ -106,7 +109,10 @@ def main(argv: list[str] | None = None) -> None:
             remote.add_argument("tls")
     args = parser.parse_args(argv)
     scripts = Path(__file__).resolve().parent
-    if args.mode == "identity":
+    if args.mode == "recover-netboot":
+        import netboot_recovery
+        netboot_recovery.launch_recovery(args.run, args.server, launch)
+    elif args.mode == "identity":
         context = os.getenv("HCLOUD_CONTEXT", "")
         if (os.getenv("HCLOUD_TOKEN") or not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", context)
                 or not re.fullmatch("[0-9a-f]{16}", args.label)):

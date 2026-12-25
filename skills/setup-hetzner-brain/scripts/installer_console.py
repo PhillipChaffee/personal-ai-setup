@@ -177,12 +177,17 @@ def private(info: Mapping[str, str], mode: str) -> None:
             identity(console)
             return
         require(mode == "enroll")
-        try:
-            from PIL import Image
-            import zxingcpp
-        except ImportError:
-            sys.exit("Install Pillow and zxing-cpp in the console environment.")
-        image = Image.frombytes("RGB", console.size, console.frame(800), "raw", "BGR;16")
-        codes = zxingcpp.read_barcodes(image, formats=zxingcpp.BarcodeFormat.QRCode)
-        open_login([code.text for code in codes])
+        open_login([read_qr(console).decode("ascii")])
         print("Approve only the expected ai-brain in your Mac browser.")
+
+
+def read_qr(console: Console) -> bytes:
+    try:
+        from PIL import Image
+        import zxingcpp
+    except ImportError:
+        sys.exit("Install Pillow and zxing-cpp in the console environment.")
+    image = Image.frombytes("RGB", console.size, console.frame(800), "raw", "BGR;16")
+    codes = zxingcpp.read_barcodes(image, formats=zxingcpp.BarcodeFormats(zxingcpp.BarcodeFormat.QRCode))
+    require(len(codes) == 1 and codes[0].valid)
+    return bytes(codes[0].bytes)
