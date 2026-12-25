@@ -3,6 +3,7 @@
 from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -11,8 +12,8 @@ from socket import inet_aton
 from socketserver import BaseRequestHandler, UDPServer
 import struct
 import subprocess
-from threading import Thread
-from urllib.parse import urlsplit
+from threading import Lock, Thread
+from urllib.parse import unquote, urlsplit
 
 GATEWAY = "169.254.169.254"
 MAC = "52:54:00:12:34:56"
@@ -107,16 +108,18 @@ def provider(case, run, server, seed, media, archive, directory, release):
         "/fixture/setup": (HERE / "setup.sh").read_bytes(),
         "/fixture/observer": (HERE / "observe.py").read_bytes(),
     }
-    for module in ("installed.py", "scan.py", "restart.py"):
+    for module in ("installed.py", "scan.py", "restart.py", "network.py"):
         docs["/fixture/" + module] = (HERE / module).read_bytes()
     for field in ("instance-id", "hostname", "public-ipv4"):
         docs[prefix + "metadata/" + field] = metadata[field].encode()
     (directory / "metadata.json").write_bytes(docs[prefix + "metadata"])
     files = {"/24.04/" + name: media / name for name in ("SHA256SUMS", "SHA256SUMS.gpg", release["filename"])}
+    missing = set()
+    missing_lock = Lock()
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            path = urlsplit(self.path).path
+            path = unquote(urlsplit(self.path).path)
             if path in docs:
                 data = docs[path]
                 stream, size = io.BytesIO(data), len(data)
@@ -127,6 +130,17 @@ def provider(case, run, server, seed, media, archive, directory, release):
                     if candidate.is_relative_to(archive):
                         file = candidate
                 if not file or not file.is_file():
+                    if path.startswith(("/ubuntu/dists/", "/ubuntu/pool/")):
+                        digest = hashlib.sha256(path.removeprefix("/ubuntu/").encode()).hexdigest()
+                        with missing_lock:
+                            if digest not in missing:
+                                missing.add(digest)
+                                with (directory / "mirror-misses.log").open("a") as log:
+                                    print(
+                                        "package" if path.startswith("/ubuntu/pool/") else "index",
+                                        digest,
+                                        file=log,
+                                    )
                     return self.send_error(404)
                 stream, size = file.open("rb"), file.stat().st_size
             with stream:
