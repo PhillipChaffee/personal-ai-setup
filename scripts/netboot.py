@@ -377,8 +377,13 @@ def setup_module(run: Path, ledger: Json) -> None:
             shutil.copyfile(source, local)
     require(digest(recovery.private_read(run / "inputs.json", 100000)) == ledger["inputs_sha256"],
             "The recorded immutable Terraform inputs changed.")
-    if not (run / "tf-data/providers").is_dir():
+    # Terraform validates the current platform's installed provider against the lock
+    # without contacting the registry. A partial extraction can leave its directory.
+    try:
+        tf(run, "validate", "-no-color")
+    except SystemExit:
         tf(run, "init", "-input=false", "-lockfile=readonly", "-no-color")
+        tf(run, "validate", "-no-color")
 
 
 def inspect_run(run: Path, ledger: Json, allow_import: bool) -> dict[str, int]:

@@ -168,8 +168,14 @@ class Cli(RunFixture):
 
     def terraform(self, run, cmd, *flags, journal=None):
         import json
+        provider = run / "tf-data/providers/test-platform/hcloud"
         if cmd == "init":
-            (run / "tf-data/providers").mkdir(parents=True, exist_ok=True)
+            self.assertIn("-lockfile=readonly", flags)
+            provider.parent.mkdir(parents=True, exist_ok=True)
+            provider.write_bytes(b"complete package")
+        elif cmd == "validate":
+            if not provider.exists() or provider.read_bytes() != b"complete package":
+                raise SystemExit("Missing or incomplete provider for this platform")
         elif cmd == "plan":
             self.assertIn("-lock-timeout=10s", flags)
             self.plans.append("destroy" if "-destroy" in flags else "apply")
@@ -738,6 +744,26 @@ class Cli(RunFixture):
         lock_info.symlink_to(self.pub)
         with self.assertRaises(SystemExit):
             self.cli("status")
+
+    def test_status_repairs_interrupted_provider_cache_and_preserves_the_saved_plan(self):
+        self.cli("plan", *self.first)
+        provider = self.run / "tf-data/providers/test-platform/hcloud"
+        plan = (self.run / "review.tfplan").read_bytes()
+        approval = self.approve()
+        for damage in ("truncated", "other-platform"):
+            with self.subTest(damage=damage):
+                if damage == "truncated":
+                    provider.write_bytes(b"partial")
+                else:
+                    provider.rename(provider.parent.parent / "other-platform")
+                self.assertIn("planned", self.cli("status"))
+                self.assertTrue(provider.is_file() and provider.read_bytes() == b"complete package")
+        with patch.object(netboot, "tf", wraps=self.terraform) as calls:
+            self.assertIn("planned", self.cli("status"))
+            self.assertNotIn("init", [call.args[1] for call in calls.call_args_list])
+        self.assertEqual((self.run / "review.tfplan").read_bytes(), plan)
+        self.assertEqual(self.approve(), approval)
+        self.assertEqual(self.applied, [])
 
     def test_duplicate_owner_key_blocks_first_plan(self):
         self.inventory["ssh_key"] = [{"name": "previous-key", "public_key": self.PUBLIC + " old comment",
