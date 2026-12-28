@@ -18,7 +18,11 @@ For a new run the launcher reads the full commit in the trusted skill's `runtime
 
 For offline use, pass `--checkout /absolute/path/to/clean/trusted/release` **before** the command. Its Git objects must contain the pinned commit. A changed checkout or unavailable pin requires a clean, verified release or access to the official pin. Preserve the owner's clone. When publishing a skill, keep the exact signed runtime commit reachable from a durable official ref.
 
-Use the original project's `HCLOUD_TOKEN` from the environment with `HCLOUD_CONTEXT` unset. Keep the token out of chat, command arguments, Terraform variables and Terminal prompts. Check the reported project, run ID, numeric server and firewall IDs, both primary IP IDs and addresses. Status reconciles proven live IDs to Terraform state. An unresolved write, unknown candidate, changed attachment, lost state without proof, or project mismatch requires investigation. Never retry a purchase on the strength of a name or a running server.
+Each run is bound to the **exact API token used for its first plan**. Supply it through `HCLOUD_TOKEN` with `HCLOUD_CONTEXT` unset. Keep the token out of chat, command arguments, Terraform variables and Terminal prompts. For routine rotation, keep the original token available through verified retirement. If you have already issued a replacement, use the still-valid original for this run. Even a full-access replacement from the same project fails the ownership check for status, resume and destroy.
+
+If the original token was lost or revoked, preserve the private run directory, ledger, Terraform state and both encrypted recovery copies if issued. Have an authorized project administrator independently reconcile the recorded resource IDs against the live project before deciding how to recover or retire the machine. A new plan or edited ledger cannot establish ownership of this run. Existing resources can continue to incur charges.
+
+Check the reported project, run ID, numeric server and firewall IDs, both primary IP IDs and addresses. Status reconciles proven live IDs to Terraform state. An unresolved write, unknown candidate, changed attachment, lost state without proof, or project mismatch requires investigation. Never retry a purchase on the strength of a name or a running server.
 
 ## Fresh purchase
 
