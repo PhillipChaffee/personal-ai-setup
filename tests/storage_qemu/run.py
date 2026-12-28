@@ -155,13 +155,18 @@ def recovery(vm, directory, owner_run, ledger, stale):
     return saved_payload(directory, owner_run, saved)
 
 
+# The stock initramfs prints its local-top progress without a final newline.
+UNLOCK_PROMPT = (
+    r"(?:Begin: Mounting root file system \.\.\. Begin: Running /scripts/local-top \.\.\. )?"
+    r"(?:cryptsetup:\s*)?(?:Please unlock disk |(?:Please )?(?:Enter|Type) passphrase for (?:disk )?)"
+    r"(?:/dev/mapper/)?brain-crypt:\s*\**"
+)
+
+
 def cold_boot(vm, payload, binding, public_key):
     wait(lambda: vm.alive() and vm.monitor.exists(), "QMP did not start", 30)
     vm.verify(SIZE)
-    vm.prompt(
-        r"(?:cryptsetup:\s*)?(?:Please unlock disk [\w./+() -]+|(?:Please )?(?:Enter|Type) passphrase for (?:disk )?[\w./+() -]+):\s*\**",
-        600,
-    )
+    vm.prompt(UNLOCK_PROMPT, 600)
     vm.verify(SIZE)
     vm.type(payload["luks_password"] + "\n")
 
@@ -188,7 +193,8 @@ def cold_boot(vm, payload, binding, public_key):
         with sock.makefile("rb") as stream:
             require(stream.readline(32) == b"READY\n", "Authenticated guest channel unavailable")
             sock.sendall(
-                b'exec(bytes.fromhex("' + (HERE / "installed.py").read_bytes().hex().encode() + b'"))\n'
+                b'exec(compile(bytes.fromhex("' + (HERE / "installed.py").read_bytes().hex().encode()
+                + b'"), "installed.py", "exec"))\n'
             )
             sock.sendall(
                 json.dumps(
@@ -206,29 +212,28 @@ def cold_boot(vm, payload, binding, public_key):
             while not select.select([sock], [], [], 2)[0] and time.monotonic() < deadline:
                 vm.alive()
             result = json.loads(stream.readline(8192))
+    if result.get("failed_file") in ("installed.py", "scan.py") and type(result.get("failed_line")) is int:
+        raise RuntimeError(f"Guest check failed at {result['failed_file']} line {result['failed_line']}")
     require(set(result) == {"root", "boot", "verifier"}, "Installed guest assertions or canary scan failed")
     vm.poweroff(120)
     return result
 
 
-def scan_rejected(vm, values):
+def scan_rejected(vm, sock, values):
     vm.verify(SIZE)
-    with socket.socket(socket.AF_UNIX) as sock:
-        sock.settimeout(20)
-        sock.connect(str(vm.qa))
-        with sock.makefile("rb") as stream:
-            sock.sendall(b"SCAN\n")
-            require(stream.readline(16) == b"READY\n", "Live evidence channel unavailable")
-            sock.sendall(json.dumps(values).encode() + b"\n")
-            deadline = time.monotonic() + 620
-            while not select.select([sock], [], [], 2)[0] and time.monotonic() < deadline:
-                vm.alive()
-            report = json.loads(stream.readline(256))
-            require(
-                set(report) == {"files", "journal"} and report["files"] > 0 and report["journal"] is True,
-                "Rejected guest canary scan did not pass",
-            )
-            return report
+    with sock.makefile("rb") as stream:
+        sock.sendall(b"SCAN\n")
+        require(stream.readline(16) == b"READY\n", "Live evidence channel unavailable")
+        sock.sendall(json.dumps(values).encode() + b"\n")
+        deadline = time.monotonic() + 620
+        while not select.select([sock], [], [], 2)[0] and time.monotonic() < deadline:
+            vm.alive()
+        report = json.loads(stream.readline(256))
+        require(
+            set(report) == {"files", "journal"} and report["files"] > 0 and report["journal"] is True,
+            "Rejected guest canary scan did not pass",
+        )
+        return report
 
 
 def public_artifacts(directory, canaries):
@@ -328,6 +333,11 @@ def main():
         before = inspect(target, run, True)
         old_receipt = previous_receipt(ledger) if case == "stale-receipt" else None
         with Machine(run, server, serial, target, "live", extra) as vm:
+            if old_receipt:
+                # The guest reads EOF on a disconnected virtio port after rejection.
+                evidence_socket = vm.clients.enter_context(socket.socket(socket.AF_UNIX))
+                evidence_socket.settimeout(20)
+                evidence_socket.connect(str(vm.qa))
             if case in ("encrypted-root", "stale-receipt", "same-live-restart"):
                 payload = recovery(vm, directory, owner_run, ledger, old_receipt)
             if case == "same-live-restart":
@@ -368,7 +378,7 @@ def main():
                         in vm.observation.read_text().splitlines(),
                         "Stale failure evidence collection started before error-command completion",
                     )
-                    live_scan = scan_rejected(vm, payload | {"old_receipt": old_receipt})
+                    live_scan = scan_rejected(vm, evidence_socket, payload | {"old_receipt": old_receipt})
             else:
                 vm.poweroff(7200)
                 require(

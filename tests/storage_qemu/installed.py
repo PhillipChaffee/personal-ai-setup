@@ -122,13 +122,13 @@ def rejected():
 def installed(port):
     from_scan = json.loads(port.readline())
     scanner = {}
-    exec(bytes.fromhex(from_scan["scanner"]), scanner)
+    exec(compile(bytes.fromhex(from_scan["scanner"]), "scan.py", "exec"), scanner)
     check(os.geteuid() == 0 and os.environ.get("SUDO_USER") == "brainadmin")
     cgroup = Path("/proc/self/cgroup").read_text().strip().split("::")[-1].lstrip("/")
     check((Path("/sys/fs/cgroup") / cgroup / "memory.swap.max").read_text().strip() == "0")
     check("boot=casper" not in Path("/proc/cmdline").read_text() and not Path("/cdrom/casper").exists())
     dev = "/dev/block/" + output("findmnt", "-nro", "MAJ:MIN", "/").decode().strip()
-    check(output("lsblk", "-sno", "TYPE", dev).split() == [b"lvm", b"crypt", b"part", b"disk"])
+    check(output("lsblk", "-snro", "TYPE", dev).split() == [b"lvm", b"crypt", b"part", b"disk"])
     binding = from_scan["binding"]
     check(json.loads(Path("/etc/brain-netboot.json").read_text()) == binding)
     check(Path("/sys/class/dmi/id/product_serial").read_text().strip() == str(binding["server_id"]))
@@ -236,7 +236,7 @@ if "p" in globals():
     except Exception as failure:
         import traceback
 
-        port.write(
-            json.dumps({"failed_line": traceback.extract_tb(failure.__traceback__)[-1].lineno}).encode()
-            + b"\n"
-        )
+        frames = traceback.extract_tb(failure.__traceback__)
+        site = next(f for f in reversed(frames)
+                    if f.filename in ("installed.py", "scan.py") and f.name not in ("check", "output"))
+        port.write(json.dumps({"failed_file": site.filename, "failed_line": site.lineno}).encode() + b"\n")
