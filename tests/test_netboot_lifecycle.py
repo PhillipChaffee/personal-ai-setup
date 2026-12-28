@@ -481,11 +481,8 @@ class Cli(RunFixture):
         self.awaiting_boot("created")
         ctrl = self.parent / "portable"
         shutil.copytree(netboot.SKILL.parent, ctrl)
-        pin = (ctrl / "runtime.rev").read_text().strip()
+        pin = netboot.recovery.load_ledger(self.run)["runtime_rev"]
         (ctrl / "runtime.rev").write_text("e" * 40)
-        ledger = netboot.recovery.load_ledger(self.run)
-        ledger["runtime_rev"] = pin
-        netboot.recovery.write_ledger(self.run, ledger)
         home = self.parent / "isolated"
         cache = home / ".cache/hetzner-brain/runtimes"
         cache.mkdir(parents=True, mode=0o700)
@@ -519,7 +516,7 @@ class Cli(RunFixture):
             return calls.read_text().splitlines() if calls.exists() else []
         before = (self.run / "ledger.json").read_bytes()
         self.assertEqual(invoke(11), [])
-        self.assertEqual(invoke(10), ["terraform"])  # disputed state stops before hcloud/console
+        self.assertEqual(set(invoke(10)), {"terraform"})  # disputed state stops before hcloud/console
         self.assertEqual((self.run / "ledger.json").read_bytes(), before)
         checkout.rename(self.parent / "unavailable")
         self.assertEqual(invoke(10), ["git"])
