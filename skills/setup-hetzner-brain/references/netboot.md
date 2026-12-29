@@ -35,6 +35,8 @@ Use an authorized Mac for the private recovery window, an unrecorded Hetzner web
 
 Check the signed-in Mac Tailscale peer, grants restricting TCP 22 and 3284 to authorized devices, Goose Desktop 1.50.1 and the owner's funded Together account. Leave shared policies unchanged. For a new pairing, open Desktop once and quit it.
 
+For a [disposable trial](#retire-a-disposable-trial), have the owner privately record only the original blank `externalGoosed` object in `~/Library/Application Support/Goose/settings.json` or note that the field is absent. Never copy the profile or a secret. Leave any existing pairing or nonblank backend intact.
+
 Use [the pinned launcher](#run-the-pinned-launcher) and a new, empty `RUN` path. The first plan creates the directory with mode 0700. Set `PROJECT` to the name of the project selected by `HCLOUD_TOKEN`, `OWNER_PUB` and `AGE_IDENTITY` to the respective file paths and `AGE_RECIPIENT` to the matching public recipient.
 
 ```bash
@@ -78,9 +80,11 @@ For a `brainadmin` login or sudo prompt on the verified server, use `brain resum
 
 At the **Tailscale sign-in QR**, run `brain resume "$RUN" --step enroll` on the Mac. It opens the console's current request in the default browser. Repeating it cannot generate a fresh request. The owner signs in with the Mac's active Tailscale account and approves only this new machine. Use a private browser window if the browser selects another account. Keep the URL, QR and console private.
 
-On a 403, wrong account or expired QR, keep the authenticated Hetzner console open. Check `brain status "$RUN"` against the original project and numeric server. **Stop** if identity is uncertain or a verified endpoint, `tailnet_ip`, `ssh_pin` or `tls_pin` already exists. Preserve those records and the pairing. A 403 alone never justifies logout.
+On a 403, wrong account or expired QR, keep the authenticated Hetzner console open. Check `brain status "$RUN"` against the original project and numeric server. **Stop** if identity is uncertain or this server has a previous pairing, verified endpoint, `tailnet_ip`, `ssh_pin` or `tls_pin`. Preserve those records and the pairing. A 403 alone never justifies logout.
 
-If the original service occupies the console, let the waiting sign-in time out, finish the return-to-login prompt and log in as `brainadmin`. Check `tailscale status --json` privately on the Mac and in the verified server shell. Compare `BackendState` and `CurrentTailnet.MagicDNSSuffix`. Keep raw output private. Leave the Mac, other devices, subscriptions and shared policies unchanged.
+Use only the verified server's private Hetzner console for recovery, never SSH. Let a waiting sign-in time out. If setup reached the **empty** hidden Together prompt, press Enter there to [stop setup](console.md#private-mac-prompts). Finish any return-to-login prompt and log in as `brainadmin` if needed. Confirm you have a shell before typing commands.
+
+Check `tailscale status --json` privately on both machines. Compare `BackendState` and `CurrentTailnet.MagicDNSSuffix`. For any mistaken enrollment, even on a permanent installation, privately record its tailnet, server `Self.ID` and assigned IPv4 **before logout**. Refer only that exact entry to its authorized administrator for removal after correction. Preserve the corrected enrollment. Keep raw output private. Leave the Mac, other devices, subscriptions and shared policies unchanged.
 
 | Server state | Action |
 | --- | --- |
@@ -90,14 +94,16 @@ If the original service occupies the console, let the waiting sign-in time out, 
 | Confirmed wrong initial tailnet on this new server | Follow the correction below. |
 | Uncertain account, device or network | Stop and verify privately. |
 
-**Wrong initial tailnet only.** End the old sign-in first. Wait for timeout or cancel the waiting login, then finish the return-to-login prompt. Confirm `systemctl is-active brain-setup.service` reports inactive or failed and no interactive first-boot or sign-in command remains. In this server's private console only, run each command in order.
+**Confirmed wrong initial tailnet only.** Require `systemctl is-active brain-setup.service` to report inactive or failed, no interactive first-boot or sign-in process, and no `/opt/brain-setup/.complete` or prior pairing. Stop on uncertainty.
+
+If the wrong network reached `Running`, SSH may still listen on its startup address. Check `systemctl is-active brain-ssh.service`. Only if active, run `sudo systemctl stop brain-ssh.service`. An absent or inactive unit is fine. Require `ss -Hltn 'sport = :22'` to succeed with **no listeners** before logout. Stop on any other state or error. Then run these commands in order in the same private console.
 
 ```bash
 sudo tailscale logout
 sudo tailscale up --hostname=ai-brain --ssh=false --qr --qr-format=large --timeout=10m --force-reauth
 ```
 
-While this new QR is displayed, run the Mac `enroll` step again. Have the owner select the Mac's active account. Wait for `tailscale up` to finish and confirm `Running` on the intended tailnet before resuming first boot.
+While this new QR is displayed, run the Mac `enroll` step again. Have the owner select the Mac's active account. Wait for `tailscale up` to finish and confirm `Running` on the intended tailnet. Resume first boot once, then [verify the guest](#verify-the-guest).
 
 **Resume stopped first boot.** Confirm `brain-setup.service` is inactive or failed, no sign-in or first-boot process remains and `/opt/brain-setup/.complete` is absent. Run `sudo bash /opt/brain-setup/scripts/first-boot.sh` once interactively in the private console. It requests sign-in if needed and starts private SSH once joined. Never run two copies.
 
@@ -105,7 +111,7 @@ While this new QR is displayed, run the Mac `enroll` step again. Have the owner 
 
 If first boot is waiting at the **empty** hidden Together prompt, [exit it](console.md#private-mac-prompts) and wait for the service or interactive copy to stop. Log in as `brainadmin` in the original private console if needed. Use the separate `admin-password` step above at the login prompt. Confirm you have a shell on the verified server before typing commands.
 
-Compare `tailscale status --json` privately on both machines. Match the server's `Self.ID` and IPv4 to the `ID` and address of exactly one online `Peer` entry on the Mac. Get the IP and Ed25519 fingerprint from the server shell with `tailscale ip -4` and `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. Set `BRAIN_IP` and `SSH_PIN` on the Mac. A changed pin, inaccessible agent key, missing backup or failed guest check blocks setup.
+Compare `tailscale status --json` privately on both machines. Match the server's `Self.ID` and IPv4 to the `ID` and address of exactly one online `Peer` entry on the Mac. Get the IP and Ed25519 fingerprint from the server shell with `tailscale ip -4` and `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. Require `ss -Hltn 'sport = :22'` to show exactly one listener on that current IPv4 at port 22. For a trial, record this tailnet, machine ID and address privately. Set `BRAIN_IP` and `SSH_PIN` on the Mac. A changed pin, inaccessible agent key, missing backup or failed guest check blocks setup.
 
 ```bash
 brain resume "$RUN" --step verify-guest --ip "$BRAIN_IP" --ssh-pin "$SSH_PIN"
@@ -143,4 +149,8 @@ Obtain separate, bounded billing approval before a synthetic chat or recall test
 
 Before personal use, restore a separate encrypted backup and verify the conversation and pairing. The recovery files restore passwords. They cannot restore your data.
 
-For an explicitly disposable run, preview `brain destroy "$RUN"`. Compare its complete resource and primary IP IDs to the original inventory, obtain separate deletion consent, then use `brain destroy "$RUN" --approve "$DESTROY_CODE"` and `brain status "$RUN"`. Verify the project returned to its initial inventory and reconcile the trial tailnet device by its recorded identity.
+## Retire a disposable trial
+
+1. Quit Goose Desktop. Have the owner match the recorded trial machine ID and address to the verified peer and run. Check that `externalGoosed.url` is `https://<trial IPv4>:3284` and `certFingerprint` matches the run's `tls_pin`. Only for this unchanged trial pairing, restore just `externalGoosed` to its recorded blank state or remove that field if originally absent. Disabling it leaves the secret behind. Privately recheck that the saved backend matches its original blank value or absence, the trial secret is gone and unrelated preferences are intact. Report only match or mismatch without printing settings. On ambiguity, a prior pairing or conflicting edits, leave settings untouched and flag for review. Continue authorized cloud cleanup.
+2. Preview `brain destroy "$RUN"`. Compare its complete resource and primary IP IDs to the original inventory, obtain separate deletion consent, then use `brain destroy "$RUN" --approve "$DESTROY_CODE"` and `brain status "$RUN"`. Verify the project returned to its initial inventory.
+3. On each affected tailnet, including a mistaken first enrollment, have an authorized administrator remove only the exact recorded trial device by ID and address and verify its absence. Report unresolved entries. Leave other devices and policies intact.
