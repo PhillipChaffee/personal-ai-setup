@@ -1,7 +1,8 @@
 """Exercise run ownership and approval without an account or network."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager, redirect_stderr
 import hashlib
 import importlib.util
+import io
 import ipaddress
 import json
 import os
@@ -171,6 +172,21 @@ else:
                     target.unlink()
                 else:
                     target.write_bytes(previous)
+
+    def test_recheck_rejects_numerically_equal_markers_of_a_different_type(self):
+        expected = json.loads(self.marker) | {"server_id": 1}
+        self.marker = json.dumps(expected)
+        for change in ({"server_id": True}, {"server_id": 1.0}, {"disk_bytes": 343597383680.0}):
+            with self.subTest(change=change):
+                (self.root / "marker").write_text(json.dumps(expected | change))
+                self.assertEqual(self.execute(b"TOGETHER_API_KEY=\n").returncode, 1)
+                self.assertEqual(self.execute(self.frame).returncode, 1)
+        self.assertFalse((self.root / "started").exists())
+
+    def test_unknown_provider_path_is_not_a_request_for_a_key(self):
+        (self.root / "provider.env").mkdir()
+        self.assertEqual(self.execute(b"TOGETHER_API_KEY=\n").returncode, 1)
+        self.assertFalse((self.root / "started").exists())
 
     def test_retry_after_saved_provider_preserves_it_until_every_check_succeeds(self):
         (self.root / "service").write_text("failed")
@@ -386,6 +402,22 @@ class Cli(RunFixture):
                 args = operate.call_args.args[1]
                 self.assertTrue(getattr(args, "together_api_key", None) == (together if step == "together" else None))
                 self.assertTrue(getattr(args, "ts_authkey", None) == (enrollment if step == "enroll" else None))
+
+    def test_ask_key_only_selects_one_credential_step_without_browser(self):
+        self.awaiting_boot()
+        with patch.object(netboot, "operate") as operate, redirect_stderr(io.StringIO()):
+            for step in ("enroll", "together"):
+                try:
+                    self.cli("resume", "--step", step, "--ask-key")
+                except SystemExit:
+                    self.fail(f"Missing private entry for {step}")
+                self.assertTrue(operate.call_args.args[1].ask_key)
+            operate.reset_mock()
+            for flags in (["--step", "enroll", "--browser"], ["--step", "together", "--browser"],
+                          ["--step", "enroll", "--step", "together"], ["--step", "desktop"], ["--step", "recover"]):
+                with self.subTest(flags=flags), self.assertRaises(SystemExit):
+                    self.cli("resume", *flags, "--ask-key")
+            operate.assert_not_called()
 
     def test_resume_after_poweroff_requires_guest_proof(self):
         self.awaiting_boot()
@@ -778,6 +810,74 @@ class Cli(RunFixture):
         return self.cli("resume", "--step", "enroll", *flags)
 
     @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_private_enrollment_reopens_the_same_join_prompt_before_sending_once(self):
+        self.enrollment_fixture()
+        events = []
+
+        @contextmanager
+        def connection(ticket):
+            events.append("open")
+            try:
+                yield self.console
+            finally:
+                events.append("close")
+
+        def ask(name):
+            self.assertEqual(name, "TS_AUTHKEY")
+            self.assertEqual(events, ["open", "read", "close"])
+            self.assertFalse(self.keys)
+            events.append("prompt")
+            return self.auth
+
+        def read(console):
+            self.assertFalse(self.keys)
+            events.append("read")
+            return self.join
+
+        self.qr.side_effect = read
+        with patch.object(netboot.postboot.installer_console, "connection", new=connection), \
+                patch.object(netboot.netboot_credentials, "ask", new=ask):
+            try:
+                output = self.enroll(None, "--ask-key")
+            except SystemExit as error:
+                self.fail(f"Private enrollment stopped at the correct prompt: {error}")
+        self.assertEqual(events[4:], ["open", "read", "close"])
+        self.assertEqual(self.keys[-1:], [65293])
+        sealed = bytes.fromhex("".join(map(chr, self.keys[:-1])))
+        self.assertEqual(netboot.recovery.age(["-d", "-i", str(self.parent / "guest.agekey")], sealed),
+                         self.auth.encode())
+        self.assertNotIn(self.auth, output + (self.run / "ledger.json").read_text())
+        self.browser.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_private_enrollment_skips_supplied_keys_and_refuses_wrong_or_changed_prompts(self):
+        self.enrollment_fixture()
+        changed = self.join.replace(self.binding.encode(), b"a"*32)
+        with patch.object(netboot.netboot_credentials, "ask", side_effect=self.fail):
+            for frame in (self.frame, changed, b"https://login.tailscale.com/a/abcdefghijk"):
+                self.qr.return_value = frame
+                with self.assertRaises(SystemExit):
+                    self.enroll(None, "--ask-key")
+            self.qr.return_value = self.join
+            for key in ("", "bad"):
+                with self.assertRaises(SystemExit):
+                    self.enroll(key, "--ask-key")
+                with self.assertRaises(SystemExit):
+                    self.enroll(key, "--browser")
+        for value in (SystemExit("Cancelled"), self.auth):
+            self.qr.side_effect = [self.join, changed]
+            with patch.object(netboot.netboot_credentials, "ask", side_effect=[value]) as ask, \
+                    self.assertRaises(SystemExit):
+                self.enroll(None, "--ask-key")
+            ask.assert_called_once_with("TS_AUTHKEY")
+        self.assertFalse(self.keys)
+        self.browser.assert_not_called()
+        self.qr.side_effect = None
+        with patch.object(netboot.netboot_credentials, "ask", side_effect=self.fail):
+            self.enroll(self.auth, "--ask-key")
+        self.assertEqual(self.keys[-1:], [65293])
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
     def test_seal_one_key_only_for_the_current_installed_server(self):
         self.enrollment_fixture()
         self.qr.return_value = self.join
@@ -1045,6 +1145,102 @@ class Cli(RunFixture):
             self.assertEqual(self.keys, [])
             self.assertNotIn("pending_ssh_qr", netboot.recovery.load_ledger(self.run))
 
+    def provider_fixture(self):
+        facts, ip, pin, *_ = self.pending_fixture()
+        self.facts = self.parent / "facts"
+        self.facts.write_text(json.dumps(facts))
+        (self.parent / "endpoint").write_text("\n".join([
+            facts["boot_id"], ip + ":22", ip + ":3284", "sha256 Fingerprint=" + ":".join(["AB"] * 32)]))
+        self.api = "tgp_v1_" + secrets.token_hex()
+        self.events = []
+        self.statuses = []
+        real_run = subprocess.run
+
+        def invoke(command, *args, **kwargs):
+            self.assertNotIn(self.api, repr(command))
+            if command[2:3] == [str(netboot.SKILL / "mac_ssh.py")] and "flock -n" in command[-1]:
+                self.assertEqual(command[5:7], [ip, pin])
+                self.assertFalse({"TS_AUTHKEY", "TOGETHER_API_KEY", "HCLOUD_TOKEN"} & kwargs["env"].keys())
+                self.assertEqual(kwargs["stdout"], subprocess.DEVNULL)
+                self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+                prefix = b"2"*48 + b"\nTOGETHER_API_KEY="
+                self.assertIn(kwargs["input"], [prefix + b"\n", prefix + self.api.encode() + b"\n"])
+                self.assertTrue(self.statuses, "Unexpected private setup or credential retry")
+                self.events.append("check" if kwargs["input"] == prefix + b"\n" else "key")
+                return subprocess.CompletedProcess(command, self.statuses.pop(0))
+            return real_run(command, *args, **kwargs)
+
+        def ask(name):
+            self.assertEqual(name, "TOGETHER_API_KEY")
+            self.events.append("ask")
+            return self.api
+
+        context = ExitStack()
+        self.addCleanup(context.close)
+        context.enter_context(patch.dict(os.environ, PATH=str(self.parent) + os.pathsep + os.environ["PATH"]))
+        context.enter_context(patch.object(sys, "platform", "darwin"))
+        context.enter_context(patch.object(netboot.postboot.mac_prompt, "launch", side_effect=self.fail))
+        context.enter_context(patch.object(netboot.netboot_credentials, "ask", new=ask))
+        context.enter_context(patch.object(subprocess, "run", new=invoke))
+        self.cli("resume", "--step", "verify-guest", "--ip", ip, "--ssh-pin", pin)
+        return facts
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_private_together_prompts_only_after_missing_status_on_the_proven_guest(self):
+        facts = self.provider_fixture()
+        for changed in ({"marker": facts["marker"] | {"server_id": 10.0}}, {"setup": "activating"},
+                        {"complete": 0}, {"root": []}):
+            self.facts.write_text(json.dumps(facts | changed))
+            with self.subTest(changed=changed), self.assertRaises(SystemExit):
+                self.cli("resume", "--step", "together", "--ask-key")
+            self.assertEqual(self.events, [])
+        self.facts.write_text(json.dumps(facts))
+        self.statuses = [1, 78, 78, 0]
+        with self.assertRaises(SystemExit):
+            self.cli("resume", "--step", "together", "--ask-key")
+        with self.assertRaises(SystemExit):
+            self.cli("resume", "--step", "together")
+        self.assertEqual(self.events, ["check", "check"])
+        try:
+            output = self.cli("resume", "--step", "together", "--ask-key")
+        except SystemExit as error:
+            self.fail(f"Missing private provider setup after status 78: {error}")
+        self.assertEqual(self.events, ["check", "check", "check", "ask", "key"])
+        self.assertIn("setup-verified", output)
+        self.assertNotIn(self.api, output + (self.run / "ledger.json").read_text())
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_private_together_skips_provided_saved_and_completed_keys_without_retry(self):
+        facts = self.provider_fixture()
+        wrong_key = "tskey-auth-" + secrets.token_hex(6) + "-" + secrets.token_hex(16)
+        for invalid in ("", "bad key", wrong_key):
+            os.environ["TOGETHER_API_KEY"] = invalid
+            with self.assertRaisesRegex(SystemExit, "Invalid TOGETHER_API_KEY"):
+                self.cli("resume", "--step", "together", "--ask-key")
+        self.assertFalse(self.events)
+        self.statuses = [78, 0, 0]
+        os.environ["TOGETHER_API_KEY"] = self.api
+        with self.assertRaises(SystemExit):
+            self.cli("resume", "--step", "together", "--ask-key")
+        os.environ["TOGETHER_API_KEY"] = self.api
+        self.cli("resume", "--step", "together", "--ask-key")
+        self.cli("resume", "--step", "together", "--ask-key")
+        self.facts.write_text(json.dumps(facts | {"complete": True}))
+        self.cli("resume", "--step", "together", "--ask-key")
+        self.assertEqual(self.events, ["key", "key", "check"])
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_private_together_cancel_and_repeated_missing_status_cannot_retry(self):
+        self.provider_fixture()
+        self.statuses = [78, 78, 78]
+        with patch.object(netboot.netboot_credentials, "ask", side_effect=SystemExit("Cancelled")), \
+                self.assertRaisesRegex(SystemExit, "Cancelled"):
+            self.cli("resume", "--step", "together", "--ask-key")
+        self.assertEqual(self.events, ["check"])
+        with self.assertRaises(SystemExit):
+            self.cli("resume", "--step", "together", "--ask-key")
+        self.assertEqual(self.events, ["check", "check", "ask", "key"])
+
     @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
     def test_together_and_fresh_desktop_use_checked_password_without_terminal(self):
         facts, ip, pin, *_ = self.pending_fixture()
@@ -1173,12 +1369,50 @@ class Cli(RunFixture):
             paired = profile.read_text()
             self.check_verification_checkpoints(observed, listeners, profile)
             socket_open = False
-            with self.assertRaisesRegex(SystemExit, "No active"):
+            launches = []
+            real_run = subprocess.run
+
+            def invoke(command, *args, **kwargs):
+                nonlocal socket_open
+                if command[0] == "/usr/bin/pgrep":
+                    return subprocess.CompletedProcess(command, 1)
+                if command[0] == "/usr/bin/open":
+                    launches.append(command)
+                    socket_open = True
+                    return subprocess.CompletedProcess(command, 0)
+                return real_run(command, *args, **kwargs)
+
+            with patch.object(subprocess, "run", new=invoke), \
+                    patch.object(post.mac_desktop, "private_key", side_effect=self.fail), \
+                    patch.object(netboot.netboot_credentials, "ask", side_effect=self.fail):
+                original = netboot.recovery.load_ledger(self.run)
+                for change in ({"desktop_paired": 1}, {"desktop_pairing_sha256": None}):
+                    with self.subTest(change=change):
+                        netboot.recovery.write_ledger(self.run, original | change)
+                        with self.assertRaises(SystemExit):
+                            self.cli("resume", "--step", "desktop")
+                        self.assertFalse(launches)
+                netboot.recovery.write_ledger(self.run, original)
+                observed.write_text(json.dumps(facts | {"complete": False}))
+                with self.assertRaises(SystemExit):
+                    self.cli("resume", "--step", "desktop")
+                self.assertFalse(launches)
+                observed.write_text(json.dumps(facts | {"complete": True}))
+                profile.write_text(json.dumps({"externalGoosed": post.mac_desktop.pairing(ip, tls, "d"*64)}))
+                with self.assertRaises(SystemExit):
+                    self.cli("resume", "--step", "desktop")
+                self.assertFalse(launches)
+                profile.write_text(paired)
+                try:
+                    self.cli("resume", "--step", "desktop")
+                except SystemExit as error:
+                    self.fail(f"Closed, verified Desktop did not reopen: {error}")
+                self.assertEqual(launches, [["/usr/bin/open", "-a", post.mac_desktop.APP]])
+                self.assertEqual(stage(), "desktop-verified")
+                self.assertNotIn("c"*64, (self.run / "ledger.json").read_text())
+                self.assertEqual(profile.read_text(), paired)
                 self.cli("resume", "--step", "desktop")
-            self.assertEqual(json.loads(self.cli("status"))["stage"], "setup-verified")
-            self.assertEqual(profile.read_text(), paired)
-            socket_open = True
-            self.cli("resume", "--step", "desktop")
+                self.assertEqual(len(launches), 1)
             profile.write_text(prior)
             with self.assertRaises(SystemExit):
                 self.cli("resume", "--step", "desktop")

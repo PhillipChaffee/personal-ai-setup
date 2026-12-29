@@ -37,7 +37,9 @@ def require(ok: object, message: str) -> None:
 def require_peer(data: dict[str, Any], ip: str) -> None:
     require(data.get("BackendState") == "Running", "Reconnect Tailscale on the Mac.")
     peers = [p for p in data["Peer"].values() if ip in p.get("TailscaleIPs", [])]
-    require(len(peers) == 1 and peers[0].get("HostName") == "ai-brain" and peers[0].get("Online") is True,
+    require(len(peers) == 1 and peers[0].get("HostName") == "ai-brain" and peers[0].get("Online") is True
+            and peers[0].get("Expired", False) is False and isinstance(peers[0]["TailscaleIPs"], list)
+            and peers[0]["TailscaleIPs"].count(ip) == 1,
             "Expected ai-brain offline or missing. Verify the device and unlock the disk.")
 
 
@@ -96,8 +98,11 @@ def connected(records: str, ip: str, executable: Callable[[str], str]) -> bool:
 def desktop_socket(ip: str) -> bool:
     result = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-iTCP@" + ip + ":3284",
                              "-sTCP:ESTABLISHED", "-Fpn"], capture_output=True, text=True, timeout=8, env=child_env())
-    return result.returncode == 0 and connected(
-        result.stdout, ip, lambda pid: capture("/bin/ps", "-p", pid, "-o", "comm="))
+    if result.returncode == 1 and not result.stdout and not result.stderr:
+        return False
+    require(result.returncode == 0 and result.stdout and not result.stderr,
+            "Could not check Desktop connections. Inspect Goose before retrying.")
+    return connected(result.stdout, ip, lambda pid: capture("/bin/ps", "-p", pid, "-o", "comm="))
 
 
 def profile(data: bytes) -> dict[str, Any]:
@@ -116,14 +121,30 @@ def pairing(ip: str, pin: str, key: object) -> Pairing:
     return Pairing(enabled=True, url=f"https://{ip}:3284", certFingerprint=pin, workingDir="/data/goose", secret=key)
 
 
-def verify(path: Path, ip: str, pin: str) -> None:
+def backend_settings(path: Path) -> tuple[dict[str, Any], str]:
+    require(path.is_file() and not path.is_symlink(), "Restore the original Desktop settings.")
     backend = profile(path.read_bytes()).get("externalGoosed", {})
+    # A normal quit can rewrite unrelated preferences and reorder settings.
+    digest = hashlib.sha256(json.dumps(backend, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return backend, digest
+
+
+def verify(path: Path, ip: str, pin: str, *, verified_pairing: str | None = None) -> str:
+    backend, digest = backend_settings(path)
+    require(verified_pairing is None or verified_pairing == digest,
+            "Desktop pairing changed. Restore the original verified pairing before retrying.")
     expected = pairing(ip, pin, backend.get("secret"))
-    require(all(backend.get(k) == v for k, v in expected.items()),
+    require(backend.get("enabled") is True and all(backend.get(k) == v for k, v in expected.items()),
             "Desktop settings mismatch. Check the external backend and restart Desktop.")
     authenticate(ip, pin, expected["secret"])
-    require(desktop_socket(ip), "No active Goose Desktop connection to this brain. Restart Desktop and verify again.")
+    if not desktop_socket(ip):
+        require(verified_pairing is not None, "No active Goose Desktop connection to this brain. Restart Desktop and verify again.")
+        require_quit()
+        require(backend_settings(path)[1] == digest, "Desktop pairing changed before launch.")
+        open_desktop(ip)
+    require(backend_settings(path)[1] == digest, "Desktop pairing changed during verification.")
     print("Verified Desktop settings, signed-in peer, TLS, authenticated ACP and a live Desktop connection.")
+    return digest
 
 
 def blank(data: bytes) -> dict[str, Any]:
@@ -168,9 +189,18 @@ def private_key(ip: str, ssh_pin: str, public: Path | None = None, *, password: 
 
 
 def require_quit() -> None:
-    require(subprocess.run(["/usr/bin/pgrep", "-x", "Goose"], capture_output=True, timeout=5,
-                           env=child_env()).returncode == 1,
-            "Quit Goose Desktop before pairing. No update made.")
+    result = subprocess.run(["/usr/bin/pgrep", "-x", "Goose"], capture_output=True, timeout=5, env=child_env())
+    require(result.returncode == 1 and not result.stdout and not result.stderr,
+            "Could not confirm Goose Desktop is quit. Check the app before retrying.")
+
+
+def open_desktop(ip: str) -> None:
+    subprocess.run(["/usr/bin/open", "-a", APP], check=True, timeout=10, env=child_env())
+    for _ in range(20):
+        if desktop_socket(ip):
+            return
+        time.sleep(1)
+    sys.exit("No active Goose Desktop connection. Check Desktop and run verify before sending.")
 
 
 def install(ip: str, pin: str, ssh_pin: str, public: Path | None = None, *, password: str | None = None) -> None:
@@ -182,21 +212,17 @@ def install(ip: str, pin: str, ssh_pin: str, public: Path | None = None, *, pass
     authenticate(ip, pin, key)
     require_quit()
     save(PROFILE, before, pairing(ip, pin, key))
-    subprocess.run(["/usr/bin/open", "-a", APP], check=True, timeout=10, env=child_env())
-    for _ in range(20):
-        if desktop_socket(ip):
-            return
-        time.sleep(1)
-    sys.exit("Pairing saved. Check Desktop and run verify before sending.")
+    open_desktop(ip)
 
 
 def connect(ip: str, pin: str, ssh_pin: str | None = None, public: Path | None = None,
-            *, password: str | None = None) -> None:
+            *, password: str | None = None, verified_pairing: str | None = None) -> str:
     try:
         require(sys.platform == "darwin" and ipaddress.IPv4Address(ip) in ipaddress.ip_network("100.64.0.0/10"),
                 "Use the Mac and the verified Tailscale IPv4 address.")
         require(re.fullmatch(r"(?:[0-9A-F]{2}:){31}[0-9A-F]{2}", pin), "Expected colon-separated TLS SHA-256.")
         if ssh_pin is not None:
+            require(verified_pairing is None, "Preserve the verified Desktop pairing.")
             require(re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", ssh_pin), "Expected verified SSH pin.")
         require(capture("/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw",
                         APP + "/Contents/Info.plist") == "1.50.1", "Use manual pairing for other Desktop versions.")
@@ -204,7 +230,7 @@ def connect(ip: str, pin: str, ssh_pin: str | None = None, public: Path | None =
         require_peer(json.loads(capture("tailscale", "status", "--json")), ip)
         if ssh_pin is not None:
             install(ip, pin, ssh_pin, public, password=password)
-        verify(PROFILE, ip, pin)
+        return verify(PROFILE, ip, pin, verified_pairing=verified_pairing)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException,
             subprocess.SubprocessError, getpass.GetPassWarning):
         raise SystemExit("Desktop check stopped. Inspect Tailscale, private SSH and Goose before retrying.") from None

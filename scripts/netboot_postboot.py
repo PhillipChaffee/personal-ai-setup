@@ -18,6 +18,7 @@ import hetzner  # noqa: E402
 import installer_console  # noqa: E402
 import mac_desktop  # noqa: E402
 import mac_prompt  # noqa: E402
+import netboot_credentials as credentials  # noqa: E402
 import netboot_enrollment as enrollment  # noqa: E402
 import netboot_recovery as recovery  # noqa: E402
 
@@ -131,6 +132,7 @@ def ssh(ip: str, pin: str, public: Path, command: str, password: str) -> str:
 def prove(ledger: Json, facts: Json, ip: str) -> None:
     marker = enrollment.marker(ledger)
     require(facts["marker"] == marker and all(type(facts["marker"][k]) is type(v) for k, v in marker.items())
+            and type(facts["complete"]) is bool
             and facts["instance"] == facts["dmi"] == str(ledger["server_id"])
             and (facts["os"], facts["version"], facts["arch"], facts["hostname"]) ==
                 ("ubuntu", "24.04", "x86_64", "ai-brain")
@@ -150,8 +152,8 @@ def prove(ledger: Json, facts: Json, ip: str) -> None:
 def begin_recheck(run: Path, ledger: Json, step: str) -> None:
     if (step in ("verify-guest", "together", "desktop") and not ledger.get("write_pending")
             and ledger["stage"] in (*VERIFIED, "unlock-required")):
-        if ledger["stage"] == "desktop-verified":
-            ledger["desktop_paired"] = True
+        if ledger["stage"] == "desktop-verified" and "desktop_pairing_sha256" not in ledger:
+            ledger.setdefault("desktop_paired", True)
         # Retain the pinned endpoint and original disk receipt. The next boot ID
         # becomes current only after fresh, successful guest and storage proof.
         ledger.update(stage=RECHECK_PENDING, boot_id=None)
@@ -223,19 +225,24 @@ def verify_console(run: Path, ledger: Json, public: Path, password: str) -> Json
     raise SystemExit("First boot has not exited. Check the console and resume verify-guest.")
 
 
-def finish_setup(ip: str, pin: str, public: Path, password: str, facts: Json, api_key: str | None) -> None:
+def finish_setup(ip: str, pin: str, public: Path, password: str, facts: Json, api_key: str | None, ask_key: bool) -> None:
     require(facts["setup"] in ("inactive", "failed"),
             "The original first-boot service is still active. Finish or exit its private prompt.")
-    key = api_key or ""
-    require(re.fullmatch("[A-Za-z0-9._=-]*", key), "Invalid TOGETHER_API_KEY. Supply a single provider key.")
+    key = "" if api_key is None else credentials.checked("TOGETHER_API_KEY", api_key)
     guard = Path(__file__).with_name("netboot_guest_setup.py").read_text()
     command = shlex.join(["flock", "-n", "/run/brain-netboot-setup.lock", "python3", "-I", "-c",
                           guard, facts["boot_id"], json.dumps(facts["marker"])])
-    frame = (password + "\nTOGETHER_API_KEY=" + key + "\n").encode()
-    result = subprocess.run(pinned_ssh(ip, pin, public, command), input=frame, env=mac_desktop.child_env(),
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=900)
-    require(result.returncode != 78, "Supply TOGETHER_API_KEY privately for this step and retry.")
-    require(result.returncode == 0, "Private setup stopped. Check the guest and first-boot service before retrying.")
+
+    def attempt(value: str) -> int:
+        frame = (password + "\nTOGETHER_API_KEY=" + value + "\n").encode()
+        return subprocess.run(pinned_ssh(ip, pin, public, command), input=frame, env=mac_desktop.child_env(),
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=900).returncode
+
+    status = attempt(key)
+    if status == 78 and api_key is None and ask_key:
+        status = attempt(credentials.ask("TOGETHER_API_KEY"))
+    require(status != 78, "Supply TOGETHER_API_KEY privately or use --ask-key for this step.")
+    require(status == 0, "Private setup stopped. Check the guest and first-boot service before retrying.")
 
 
 CHECK_SETUP = """set -eu
@@ -297,8 +304,15 @@ def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
     if step == "enroll":
         require(sys.platform == "darwin", "Authorize the console's ai-brain enrollment link privately on Linux.")
         read_copies(run, ledger)
-        enrollment.enroll(ledger, args.ts_authkey, args.browser)
+        enrollment.enroll(ledger, args.ts_authkey, args.browser, args.ask_key)
         return
+    verified_pairing = ledger.get("desktop_pairing_sha256")
+    if step == "desktop" and ("desktop_paired" in ledger or "desktop_pairing_sha256" in ledger):
+        require(ledger.get("desktop_paired") is True and all(ledger.get(k) for k in ("tailnet_ip", "ssh_pin", "tls_pin")),
+                "Restore the verified Desktop pairing and its original endpoint.")
+        if "desktop_pairing_sha256" in ledger:
+            require(isinstance(verified_pairing, str) and re.fullmatch("[a-f0-9]{64}", verified_pairing),
+                    "Invalid recorded Desktop pairing. Check the original run.")
     discover = (step == "verify-guest" and args.ip is None and args.ssh_pin is None
                 and ("pending_ssh_qr" in ledger or "tailnet_ip" not in ledger and "ssh_pin" not in ledger))
     if discover:
@@ -321,7 +335,9 @@ def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
         return
     require(sys.platform == "darwin", "Use the Linux/manual setup and pairing instructions.")
     if step == "together" and not facts["complete"]:
-        finish_setup(ip, pin, public, password, facts, args.together_api_key)
+        finish_setup(ip, pin, public, password, facts, args.together_api_key, args.ask_key)
+    if step == "desktop":
+        require(facts["complete"] is True, "Verify the completed guest setup before pairing Desktop.")
     tls = verify_setup(ip, pin, public, password, facts["boot_id"])
     require(ledger.get("tls_pin", tls) == tls, "The installed TLS fingerprint changed. Preserve the pairing.")
     ledger.update(stage="setup-verified", tls_pin=tls)
@@ -331,9 +347,10 @@ def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
         require(profile.is_file() and not profile.is_symlink(), "Initialize Desktop and inspect its settings.")
         if not any(mac_desktop.profile(profile.read_bytes()).get("externalGoosed", {}).values()):
             require(not ledger.get("desktop_paired"), "Restore the original verified Desktop pairing before retrying.")
-            mac_desktop.connect(ip, tls, pin, public, password=password)
+            digest = mac_desktop.connect(ip, tls, pin, public, password=password)
         else:
-            mac_desktop.connect(ip, tls)
+            digest = mac_desktop.connect(ip, tls, verified_pairing=verified_pairing)
+        ledger.setdefault("desktop_pairing_sha256", digest)
         ledger.update(stage="desktop-verified", desktop_paired=True)
         recovery.write_ledger(run, ledger)
     print(f"Run {ledger['run_id']}, server {server}, {ledger['stage']}. No model request made.")

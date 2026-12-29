@@ -53,12 +53,17 @@ class PinnedRuntime(unittest.TestCase):
                 for command, args, allowed in (
                         ("status", [], ""), ("resume", ["--step", "desktop"], ""),
                         ("resume", ["--step", "enroll"], "TS_AUTHKEY"),
+                        ("resume", ["--step", "enroll", "--browser"], "TS_AUTHKEY"),
+                        ("resume", ["--step", "enroll", "--ask-key"], "TS_AUTHKEY"),
+                        ("resume", ["--step=together", "--ask-key"], "TOGETHER_API_KEY"),
                         ("resume", ["--step=together"], "TOGETHER_API_KEY"),
                         ("resume", ["--ip", "100.64.0.1", "--step", "together"], "TOGETHER_API_KEY")):
                     with self.subTest(revision=revision, args=args):
+                        credentials = dict(TOGETHER_API_KEY=together, TS_AUTHKEY=enrollment)
+                        if "--ask-key" in args or "--browser" in args:
+                            credentials[allowed] = ""  # An explicit empty key must reach validation.
                         proc = subprocess.run([sys.executable, "-IB", str(skill / LAUNCHER), "--checkout", str(source),
-                                               command, str(run), *args], env=dict(env, TOGETHER_API_KEY=together,
-                                               TS_AUTHKEY=enrollment), capture_output=True, text=True)
+                                               command, str(run), *args], env=env | credentials, capture_output=True, text=True)
                         self.assertEqual(proc.returncode, 0, proc.stderr)
                         self.assertEqual(proc.stdout.strip(), allowed if revision == current else "")
 

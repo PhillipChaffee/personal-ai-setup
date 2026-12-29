@@ -8,6 +8,7 @@ from typing import Any
 import hetzner
 import installer_console
 import mac_desktop
+import netboot_credentials as credentials
 import netboot_recovery as recovery
 
 Json = dict[str, Any]
@@ -49,34 +50,45 @@ def browser_qr(console: installer_console.Console, previous: bytes) -> bytes:
     raise SystemExit("Wait for the sign-in QR, then retry --browser.")
 
 
-def enroll(ledger: Json, key: str | None, browser: bool) -> None:
+def submit(console: installer_console.Console, frame: bytes, recipient: str, key: str) -> None:
+    sealed = recovery.age(["-r", recipient], key.encode())
+    require(sealed.startswith(recovery.AGE) and len(sealed) < 1024, "Could not seal the enrollment key.")
+    unchanged(console, frame)
+    for char in sealed.hex():
+        console.press(ord(char))
+    console.press(RETURN)
+    print("Encrypted enrollment submitted once. Wait for the SSH QR, then use verify-guest.")
+
+
+def enroll(ledger: Json, key: str | None, browser: bool, ask_key: bool = False) -> None:
     require_initial(ledger)
     if browser:
-        require(key is None, "Unset TS_AUTHKEY before choosing --browser.")
+        require(key is None and not ask_key, "Unset TS_AUTHKEY and omit --ask-key before choosing --browser.")
+    elif key is not None:
+        credentials.checked("TS_AUTHKEY", key)
     else:
-        require(key and re.fullmatch(r"tskey-auth-[A-Za-z0-9]{8,32}-[A-Za-z0-9_-]{20,128}", key),
-                "Set a one-use TS_AUTHKEY privately or explicitly choose --browser.")
+        require(ask_key, "Supply a one-use TS_AUTHKEY privately, choose --ask-key or choose --browser.")
     with installer_console.connection(hetzner.hcloud("server", "request-console", ledger["server_id"])) as console:
         frame = installer_console.read_qr(console)
-        if browser and frame.startswith(b"https://"):
-            installer_console.open_login([frame.decode("ascii")])
-        else:
-            request = re.fullmatch(rf"BRAIN-JOIN/1 {binding(ledger)} (age1[023456789acdefghjklmnpqrstuvwxyz]{{58}})",
-                                   frame.decode("ascii"))
-            if not request:
-                raise SystemExit("Expected a fresh enrollment QR for this installed server.")
-            if key is not None:
-                sealed = recovery.age(["-r", request[1]], key.encode())
-                require(sealed.startswith(recovery.AGE) and len(sealed) < 1024, "Could not seal the enrollment key.")
+        request = re.fullmatch(rf"BRAIN-JOIN/1 {binding(ledger)} (age1[023456789acdefghjklmnpqrstuvwxyz]{{58}})",
+                               frame.decode("ascii"))
+        if browser:
+            if request:
                 unchanged(console, frame)
-                for char in sealed.hex():
-                    console.press(ord(char))
-                console.press(RETURN)
-                print("Encrypted enrollment submitted once. Wait for the SSH QR, then use verify-guest.")
-                return
-            unchanged(console, frame)
-            installer_console.open_login([browser_qr(console, frame).decode("ascii")])
-        print("Approve only the expected ai-brain in your Mac browser.")
+                frame = browser_qr(console, frame)
+            require(frame.startswith(b"https://"), "Expected a private browser sign-in QR.")
+            installer_console.open_login([frame.decode("ascii")])
+            print("Approve only the expected ai-brain in your Mac browser.")
+            return
+        if not request:
+            raise SystemExit("Expected a fresh enrollment QR for this installed server.")
+        if key is not None:
+            submit(console, frame, request[1], key)
+            return
+    # The console may time out while the owner enters a key. Match the entire frame on a fresh connection.
+    key = credentials.ask("TS_AUTHKEY")
+    with installer_console.connection(hetzner.hcloud("server", "request-console", ledger["server_id"])) as console:
+        submit(console, frame, request[1], key)
 
 
 def ssh_offer(console: installer_console.Console, ledger: Json) -> tuple[bytes, str, str, str]:
@@ -91,6 +103,5 @@ def ssh_offer(console: installer_console.Console, ledger: Json) -> tuple[bytes, 
     mac_desktop.require_peer(status, ip)
     matches = [peer for peer in status["Peer"].values()
                if peer.get("ID") == node or peer.get("HostName") == "ai-brain" and peer.get("Online") is True]
-    require(len(matches) == 1 and matches[0].get("ID") == node and isinstance(matches[0].get("TailscaleIPs"), list)
-            and matches[0]["TailscaleIPs"].count(ip) == 1, "Verify the exact peer on the Mac's tailnet.")
+    require(len(matches) == 1 and matches[0].get("ID") == node, "Verify the exact peer on the Mac's tailnet.")
     return frame, ip, "SHA256:" + pin, boot_tag

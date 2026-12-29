@@ -9,7 +9,7 @@ ROOT = Path("/opt/brain-setup")
 PROVIDER = Path("/etc/personal-ai/provider.env")
 BOOT = Path("/proc/sys/kernel/random/boot_id")
 MARKER = Path("/etc/brain-netboot.json")
-COMPETING = (r"^(([^ ]*/)?(ba)?sh +)?([^ ]*/)?(first-boot|setup-brain)[.]sh( |$)"
+COMPETING = (r"^(([^ ]*/)?(bash|sh) +)?([^ ]*/)?(first-boot|setup-brain)[.]sh( |$)"
              r"|^([^ ]*/)?tailscale +(up|login)( |$)")
 
 
@@ -20,9 +20,13 @@ def main() -> None:
     if not frame:
         sys.exit(1)
     boot, marker = sys.argv[1:]
+    expected = json.loads(marker)
+    observed = json.loads(MARKER.read_bytes())
     complete = ROOT / ".complete"
-    if (BOOT.read_text().strip() != boot or json.loads(MARKER.read_bytes()) != json.loads(marker)
-            or complete.exists() or complete.is_symlink() or PROVIDER.is_symlink()):
+    if (BOOT.read_text().strip() != boot or observed != expected
+            or any(type(observed[k]) is not type(v) for k, v in expected.items())
+            or complete.exists() or complete.is_symlink() or PROVIDER.is_symlink()
+            or PROVIDER.exists() and not PROVIDER.is_file()):
         sys.exit(1)
     state = subprocess.run(["systemctl", "show", "-p", "ActiveState", "--value", "brain-setup.service"],
                            stdout=subprocess.PIPE, text=True)

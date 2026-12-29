@@ -172,8 +172,8 @@ def reconcile(ledger: Json, live: Inventory, state: dict[str, int]) -> dict[str,
     if ledger["power"] == "off" and ledger.get("unlock_console") == "armed":
         ledger.pop("unlock_console")
     if not retiring and ledger["power"] == "off" and ledger["stage"] in (*postboot.VERIFIED, postboot.RECHECK_PENDING):
-        if ledger["stage"] == "desktop-verified":
-            ledger["desktop_paired"] = True
+        if ledger["stage"] == "desktop-verified" and "desktop_pairing_sha256" not in ledger:
+            ledger.setdefault("desktop_paired", True)
         ledger.update(stage="unlock-required", boot_id=None)
     if "firewall" in owned:
         fw = owned["firewall"]
@@ -522,7 +522,10 @@ def main() -> None:
             cmd.add_argument("--backup", type=Path, action="append", help="separate absolute encrypted backup for recover")
             cmd.add_argument("--approve-disk", action="append",
                              help="full offer SHA-256 from inspect-disk, only after explicit disk consent")
-            cmd.add_argument("--browser", action="store_true", help="explicitly choose browser sign-in for --step enroll")
+            credential = cmd.add_mutually_exclusive_group()
+            credential.add_argument("--browser", action="store_true", help="choose browser sign-in for --step enroll")
+            credential.add_argument("--ask-key", action="store_true",
+                                    help="offer a masked Mac dialog for a missing key on enroll or together")
             cmd.add_argument("--ip", help="Tailscale IPv4 shown on the authenticated server console")
             cmd.add_argument("--ssh-pin", help="Ed25519 SHA256 fingerprint shown on the same console")
         if action in ("apply", "destroy"):
@@ -544,6 +547,7 @@ def main() -> None:
                     "Use --step recover with one absolute --backup and one full --approve-disk digest.")
             args.backup, args.approve_disk = args.backup[0], args.approve_disk[0]
         require(not args.browser or args.step == "enroll", "Choose --browser only for --step enroll.")
+        require(not args.ask_key or args.step in ("enroll", "together"), "Choose --ask-key only for enroll or together.")
         require(args.step in ("verify-guest", "together", "desktop") or (args.ip is None and args.ssh_pin is None),
                 "Supply SSH pins at verify-guest.")
     netboot_credentials.take(args)

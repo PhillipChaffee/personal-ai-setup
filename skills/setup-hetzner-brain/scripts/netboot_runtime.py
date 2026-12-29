@@ -110,9 +110,9 @@ def resume_credential(command: str, flags: list[str]) -> dict[str, str]:
         selector = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
         selector.add_argument("--step", action="append")
         choice, _ = selector.parse_known_args(flags)
-        if choice.step == ["together"] and together:
+        if choice.step == ["together"] and together is not None:
             return {"TOGETHER_API_KEY": together}
-        if choice.step == ["enroll"] and enrollment:
+        if choice.step == ["enroll"] and enrollment is not None:
             return {"TS_AUTHKEY": enrollment}
     return {}
 

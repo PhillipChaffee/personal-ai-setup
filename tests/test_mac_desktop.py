@@ -1,5 +1,5 @@
 """Private Desktop pairing against temporary profiles and a local TLS ACP fixture."""
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -78,6 +78,9 @@ class Desktop(unittest.TestCase):
     def test_disconnected_or_unrecognized_peer_blocks(self):
         peer = dict(Online=True, HostName="ai-brain", TailscaleIPs=[self.ip])
         for state, item in [("Stopped", peer), ("Running", peer | dict(Online=False)),
+                            ("Running", peer | dict(TailscaleIPs=self.ip)),
+                            ("Running", peer | dict(TailscaleIPs=[self.ip, self.ip])),
+                            ("Running", peer | dict(Expired=True)),
                             ("Running", peer | dict(HostName="other")), ("Running", {})]:
             with self.assertRaises(SystemExit):
                 self.d.require_peer({"BackendState": state, "Peer": {"one": item}}, self.ip)
@@ -198,6 +201,133 @@ class Desktop(unittest.TestCase):
         with patch.object(self.d, "authenticate"), patch.object(self.d, "desktop_socket", return_value=False):
             with self.assertRaises(SystemExit):
                 self.d.verify(self.profile, self.ip, self.pin)
+
+    def desktop_fixture(self):
+        self.d.save(self.profile, self.profile.read_bytes(), self.settings)
+        self.version = "1.50.1"
+        self.peer = dict(Online=True, HostName="ai-brain", TailscaleIPs=[self.ip])
+        self.socket = True
+        self.scan = 1
+        self.pgrep = 1
+        self.opened = False
+        self.connects = True
+        self.changed = False
+        self.events = []
+
+        def run(command, **kwargs):
+            self.assertFalse({"HCLOUD_TOKEN", "TS_AUTHKEY", "TOGETHER_API_KEY", "OTHER_SECRET"}
+                             & kwargs.get("env", os.environ).keys())
+            self.assertNotIn(self.key, repr(command))
+            if command[0] == "/usr/bin/plutil":
+                return subprocess.CompletedProcess(command, 0, self.version)
+            if command[0] == "tailscale":
+                status = json.dumps({"BackendState": "Running", "Peer": {"one": self.peer}})
+                return subprocess.CompletedProcess(command, 0, status)
+            if command[0] == "/usr/sbin/lsof":
+                self.assertIn("-sTCP:ESTABLISHED", command)
+                self.assertIn("-iTCP@100.65.2.3:3284", command)
+                if self.socket:
+                    return subprocess.CompletedProcess(command, 0, "p20\nn100.72.0.2:65512->100.65.2.3:3284\n", "")
+                return subprocess.CompletedProcess(command, self.scan, "", "")
+            if command[0] == "/bin/ps":
+                self.assertIn("20", command)
+                return subprocess.CompletedProcess(command, 0, self.d.APP + "/Contents/MacOS/Goose")
+            if command[0] == "/usr/bin/pgrep":
+                self.assertEqual(command[1:], ["-x", "Goose"])
+                self.events.append("pgrep")
+                if self.changed:
+                    self.profile.write_text("{}")
+                return subprocess.CompletedProcess(command, self.pgrep, b"", b"")
+            if command[0] == "/usr/bin/open":
+                self.assertEqual(command[1:], ["-a", self.d.APP])
+                self.events.append("open")
+                self.opened = True
+                self.socket = self.connects
+                return subprocess.CompletedProcess(command, 0)
+            self.fail("Unexpected Desktop child")
+
+        def authenticate(ip, pin, key):
+            self.assertEqual((ip, pin, key), (self.ip, self.pin, self.key))
+            self.events.append("ACP")
+
+        context = ExitStack()
+        self.addCleanup(context.close)
+        context.enter_context(patch.object(sys, "platform", "darwin"))
+        context.enter_context(patch.dict(os.environ, HCLOUD_TOKEN="test", TS_AUTHKEY="test",
+                                         TOGETHER_API_KEY="test", OTHER_SECRET="test"))
+        context.enter_context(patch.object(self.d, "PROFILE", self.profile))
+        context.enter_context(patch.object(self.d, "authenticate", new=authenticate))
+        context.enter_context(patch.object(self.d, "private_key", side_effect=self.fail))
+        context.enter_context(patch.object(subprocess, "run", new=run))
+        context.enter_context(patch.object(self.d.time, "sleep"))
+        self.out = context.enter_context(redirect_stdout(io.StringIO()))
+        self.verified = self.d.connect(self.ip, self.pin)
+        self.socket = False
+        self.events.clear()
+
+    def test_only_a_live_verified_pairing_can_reopen_after_a_normal_quit(self):
+        self.desktop_fixture()
+        with self.assertRaisesRegex(SystemExit, "No active"):
+            self.d.connect(self.ip, self.pin)
+        self.assertFalse(self.opened)
+        self.assertTrue(self.verified, "No verified pairing identity to check on resume")
+        self.events.clear()
+        changed = json.dumps({"theme": "light", "externalGoosed": self.settings}, sort_keys=True, indent=2)
+        self.profile.write_text(changed)
+        current = self.d.connect(self.ip, self.pin, verified_pairing=self.verified)
+        self.assertEqual(current, self.verified)
+        self.assertEqual(self.profile.read_text(), changed)
+        self.assertEqual(self.events, ["ACP", "pgrep", "open"])
+        self.assertNotIn(self.key, self.out.getvalue() + str(current))
+        self.d.connect(self.ip, self.pin, verified_pairing=self.verified)
+        self.assertEqual(self.events.count("open"), 1)
+
+    def test_changed_pairing_and_untrusted_desktop_or_peer_cannot_reopen(self):
+        self.desktop_fixture()
+        self.assertTrue(self.verified, "No verified pairing identity to check on resume")
+        for change in (dict(secret="a"*64), dict(enabled=1), dict(certFingerprint="changed"),
+                       dict(workingDir="/tmp"), dict(url="https://100.65.2.4:3284"), dict(extra=True)):
+            with self.subTest(fields=list(change)):
+                before = json.dumps({"externalGoosed": self.settings | change})
+                self.profile.write_text(before)
+                with self.assertRaises(SystemExit):
+                    self.d.connect(self.ip, self.pin, verified_pairing=self.verified)
+                self.assertEqual(self.profile.read_text(), before)
+        self.assertEqual(self.events, [])
+        self.profile.write_text(json.dumps({"externalGoosed": self.settings}))
+        self.version = "other"
+        with self.assertRaises(SystemExit):
+            self.d.connect(self.ip, self.pin, verified_pairing=self.verified)
+        self.version = "1.50.1"
+        self.peer["Online"] = False
+        with self.assertRaises(SystemExit):
+            self.d.connect(self.ip, self.pin, verified_pairing=self.verified)
+        self.peer["Online"] = True
+        with patch.object(self.d, "authenticate", side_effect=SystemExit("TLS or ACP refused")), \
+                self.assertRaisesRegex(SystemExit, "refused"):
+            self.d.connect(self.ip, self.pin, verified_pairing=self.verified)
+        self.assertFalse(self.opened)
+
+    def test_running_unknown_and_racing_desktop_states_never_launch(self):
+        self.desktop_fixture()
+        self.assertTrue(self.verified, "No verified pairing identity to check on resume")
+        for self.pgrep, self.scan in ((0, 1), (2, 1), (1, 2)):
+            with self.subTest(pgrep=self.pgrep, lsof=self.scan), self.assertRaises(SystemExit):
+                self.d.connect(self.ip, self.pin, verified_pairing=self.verified)
+            self.assertFalse(self.opened)
+        self.pgrep, self.scan, self.changed = 1, 1, True
+        with self.assertRaises(SystemExit):
+            self.d.connect(self.ip, self.pin, verified_pairing=self.verified)
+        self.assertFalse(self.opened)
+        self.assertEqual(self.profile.read_text(), "{}")
+
+    def test_open_without_a_live_socket_cannot_pass(self):
+        self.desktop_fixture()
+        self.assertTrue(self.verified, "No verified pairing identity to check on resume")
+        self.connects = False
+        with self.assertRaises(SystemExit):
+            self.d.connect(self.ip, self.pin, verified_pairing=self.verified)
+        self.assertEqual(self.events.count("open"), 1)
 
     def test_pairing_uses_only_pinned_ssh_stdin_for_the_password(self):
         good = subprocess.CompletedProcess([], 0, ("GOOSE_SERVER__SECRET_KEY=" + self.key + "\n").encode(), b"")
