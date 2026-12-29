@@ -9,14 +9,16 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from typing import Any
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/setup-hetzner-brain/scripts"
-sys.path.insert(0, str(SCRIPTS))
+sys.path[:0] = [str(SCRIPTS), str(Path(__file__).resolve().parent)]
 import hetzner  # noqa: E402
 import installer_console  # noqa: E402
 import mac_desktop  # noqa: E402
 import mac_prompt  # noqa: E402
+import netboot_enrollment as enrollment  # noqa: E402
 import netboot_recovery as recovery  # noqa: E402
 
 Json = dict[str, Any]
@@ -68,8 +70,8 @@ def reveal(run: Path, server: int, field: str) -> None:
         print("\x1b[2J\x1b[?1049l", end="", flush=True)
 
 
-def endpoint(args: argparse.Namespace, ledger: Json) -> tuple[str, str]:
-    ip, pin = args.ip or ledger.get("tailnet_ip"), args.ssh_pin or ledger.get("ssh_pin")
+def endpoint(ip: str | None, pin: str | None, ledger: Json) -> tuple[str, str]:
+    ip, pin = ip or ledger.get("tailnet_ip"), pin or ledger.get("ssh_pin")
     require(ip and pin and re.fullmatch(SSH_PIN, pin),
             "Supply --ip and --ssh-pin observed on this server's authenticated console.")
     address = ipaddress.IPv4Address(ip)
@@ -92,7 +94,7 @@ def ssh(ip: str, pin: str, public: Path, command: str, password: str) -> str:
 
 
 def prove(ledger: Json, facts: Json, ip: str) -> None:
-    marker = {k: ledger[k] for k in ("run_id", "server_id", "disk_serial", "disk_bytes")}
+    marker = enrollment.marker(ledger)
     require(facts["marker"] == marker and all(type(facts["marker"][k]) is type(v) for k, v in marker.items())
             and facts["instance"] == facts["dmi"] == str(ledger["server_id"])
             and (facts["os"], facts["version"], facts["arch"], facts["hostname"]) ==
@@ -121,13 +123,53 @@ def begin_recheck(run: Path, ledger: Json, step: str) -> None:
         recovery.write_ledger(run, ledger)
 
 
-def record_guest(run: Path, ledger: Json, ip: str, pin: str, public: Path, password: str) -> Json:
+def require_console_prompt(facts: Json) -> None:
+    require(facts["setup"] in ("activating", "active") and facts["complete"] is False,
+            "Expected the original first-boot prompt. Check the private console.")
+
+
+def record_guest(run: Path, ledger: Json, ip: str, pin: str, public: Path, password: str,
+                 pending_qr: str | None = None) -> Json:
     collector = Path(__file__).with_name("netboot_guest.py").read_text()
     facts = json.loads(ssh(ip, pin, public, "python3 -I -c " + shlex.quote(collector), password))
     prove(ledger, facts, ip)
+    if pending_qr:
+        require_console_prompt(facts)
+        ledger["pending_ssh_qr"] = pending_qr
+    elif facts["setup"] == "inactive":
+        ledger.pop("pending_ssh_qr", None)
     ledger.update(stage="installed", boot_id=facts["boot_id"], tailnet_ip=ip, ssh_pin=pin)
     recovery.write_ledger(run, ledger)
     return dict(facts)
+
+
+def verify_console(run: Path, ledger: Json, public: Path, password: str) -> Json:
+    """Save the proven endpoint before Return. An interrupted run can finish this prompt only."""
+    pending = ledger.get("pending_ssh_qr")
+    if "pending_ssh_qr" in ledger:
+        require(isinstance(pending, str) and re.fullmatch("[a-f0-9]{64}", pending),
+                "Check the previously recorded console identity.")
+        ip, pin = endpoint(None, None, ledger)
+        facts = record_guest(run, ledger, ip, pin, public, password)
+        if facts["setup"] == "inactive":
+            return facts
+        require_console_prompt(facts)
+    with installer_console.connection(hetzner.hcloud("server", "request-console", ledger["server_id"])) as console:
+        frame, address, fingerprint = enrollment.ssh_offer(console, ledger)
+        ip, pin = endpoint(address, fingerprint, ledger)
+        digest = hashlib.sha256(frame).hexdigest()
+        require(not pending or pending == digest, "The pending console SSH identity changed.")
+        if not pending:
+            facts = record_guest(run, ledger, ip, pin, public, password, digest)
+        enrollment.unchanged(console, frame)
+        console.press(enrollment.RETURN)
+    for delay in (.25, .5, 1):
+        time.sleep(delay)
+        current = record_guest(run, ledger, ip, pin, public, password)
+        require(current["boot_id"] == facts["boot_id"], "The guest rebooted during verification.")
+        if current["setup"] == "inactive":
+            return current
+    raise SystemExit("First boot has not exited. Check the console and resume verify-guest.")
 
 
 def finish_setup(ip: str, pin: str, public: Path, password: str, facts: Json, api_key: str | None) -> None:
@@ -195,13 +237,21 @@ def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
     if step == "enroll":
         require(sys.platform == "darwin", "Authorize the console's ai-brain enrollment link privately on Linux.")
         read_copies(run, ledger)
-        installer_console.private(hetzner.hcloud("server", "request-console", server), "enroll")
+        enrollment.enroll(ledger, args.ts_authkey, args.browser)
         return
-    ip, pin = endpoint(args, ledger)
+    discover = (step == "verify-guest" and args.ip is None and args.ssh_pin is None
+                and ("pending_ssh_qr" in ledger or "tailnet_ip" not in ledger and "ssh_pin" not in ledger))
+    if discover:
+        require(sys.platform == "darwin", "Use --ip and --ssh-pin from the authenticated console on Linux.")
+        if "pending_ssh_qr" not in ledger:
+            enrollment.require_initial(ledger)
+    else:
+        ip, pin = endpoint(args.ip, args.ssh_pin, ledger)
     password = read_copies(run, ledger)["admin_password"]
     public = run / "owner-ssh.pub"
     recovery.save_copy(public, (ledger["owner_ssh_public_key"] + "\n").encode())
-    facts = record_guest(run, ledger, ip, pin, public, password)
+    facts = (verify_console(run, ledger, public, password) if discover
+             else record_guest(run, ledger, ip, pin, public, password))
     if step == "verify-guest":
         print(f"Verified installed Ubuntu and encrypted root on server {server} for boot {facts['boot_id']}.")
         return

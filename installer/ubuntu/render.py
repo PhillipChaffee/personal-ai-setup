@@ -40,7 +40,7 @@ def render(base_profile: Path, run_id: str, recipient: str) -> bytes:
                  "digest": release["iso_sha256"], "bytes": release["iso_bytes"], "signer": release["signer"]}
     release_sh = "".join(f"{key}={shlex.quote(str(value))}\n" for key, value in variables.items())
     files = {name: (ASSETS / name).read_bytes() for name in
-             ("installer.py", "bootstrap.sh", "ram-iso.sh", "ubuntu-cdimage-2012.gpg")}
+             ("installer.py", "bootstrap.sh", "console.sh", "ram-iso.sh", "ubuntu-cdimage-2012.gpg")}
     files["late-commands.json"] = json.dumps(base["late-commands"], separators=(",", ":")).encode()
     files["release"] = release_sh.encode()
     files["recipient"] = (recipient + "\n").encode()

@@ -514,6 +514,7 @@ def main() -> None:
         cmd.add_argument("run_dir", type=Path)
         if action == "resume":
             cmd.add_argument("--step", choices=postboot.STEPS, required=True)
+            cmd.add_argument("--browser", action="store_true", help="explicitly choose browser sign-in for --step enroll")
             cmd.add_argument("--ip", help="Tailscale IPv4 shown on the authenticated server console")
             cmd.add_argument("--ssh-pin", help="Ed25519 SHA256 fingerprint shown on the same console")
         if action in ("apply", "destroy"):
@@ -527,6 +528,9 @@ def main() -> None:
             cmd.add_argument("--recipient", help="matching public age recipient for first plan")
     args = parser.parse_args()
     netboot_credentials.take(args)
+    if args.action == "resume":
+        require(not args.browser or args.step == "enroll", "Choose --browser only for --step enroll.")
+        require(args.step != "enroll" or (args.ip is None and args.ssh_pin is None), "Supply SSH pins at verify-guest.")
     selected = os.environ.get("BRAIN_RECOVERY_SERVER_ID")
     args.recovery_server = int(selected) if selected is not None else None
     os.umask(0o077)

@@ -165,6 +165,7 @@ class SeedTests(unittest.TestCase):
                 self.assertEqual(seed["autoinstall"]["ssh"]["authorized-keys"],
                                  [public_key.read_text()] if keyed else [])
                 self.assertEqual(asset(seed, "recipient").decode().strip(), RECIPIENT)
+                self.assertEqual(asset(seed, "console.sh"), (RENDER.parent / "console.sh").read_bytes())
 
 
 class StorageTests(unittest.TestCase):
@@ -394,6 +395,8 @@ class StorageTests(unittest.TestCase):
             profile = yaml.safe_load(final)
             self.assertEqual(profile["identity"]["password"], "!")
             self.assertEqual(profile["late-commands"][0], ["checked-optical-stage"])
+            self.assertEqual(profile["late-commands"][1], ["install", "-m", "0600", str(assets / "console.sh"),
+                                                          "/target/opt/brain-setup/scripts/console.sh"])
             self.assertEqual(profile["shutdown"], "poweroff")
 
     def test_live_source_rechecks_original_disk_geometry_and_identity(self):

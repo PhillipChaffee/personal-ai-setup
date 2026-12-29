@@ -37,7 +37,8 @@ def require(ok: object, message: str) -> None:
 
 def age(args: list[str], data: bytes) -> bytes:
     try:
-        result = subprocess.run(["age", *args], input=data, capture_output=True, timeout=30)
+        result = subprocess.run(["age", *args], input=data, capture_output=True, timeout=30,
+                                env={"PATH": os.environ["PATH"]})
     except (OSError, subprocess.TimeoutExpired):
         raise SystemExit("Could not run age to verify recovery.") from None
     require(result.returncode == 0, "Recovery encryption or decryption failed.")

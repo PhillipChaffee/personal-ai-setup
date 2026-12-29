@@ -453,6 +453,203 @@ class Cli(RunFixture):
             self.cli("resume", "--step", "verify-guest")
             self.assertEqual(len(self.applied), 1)
 
+    def enrollment_fixture(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+
+        facts, ip, pin, marker, *_ = self.pending_fixture()
+        ledger = netboot.recovery.load_ledger(self.run)
+        netboot.recovery.write_ledger(self.run, ledger | {"stage": "disk-approved"})
+        self.facts = self.parent / "facts"
+        self.facts.write_text(json.dumps(facts | {"setup": "activating"}))
+        self.ip, self.pin = ip, pin
+        self.binding = hashlib.sha256(json.dumps(marker).encode()).hexdigest()[:32]
+        self.auth = "tskey-auth-" + secrets.token_hex(6) + "-" + secrets.token_hex(16)
+        self.peer = {"ID": "n123CNTRL", "HostName": "ai-brain", "Online": True, "TailscaleIPs": [ip]}
+        self.status = {"BackendState": "Running", "Peer": {"node": self.peer}}
+        self.frame = f"BRAIN-SSH/1 {self.binding} {self.peer['ID']} {ip} {pin}".encode()
+        key = self.parent / "guest.agekey"
+        subprocess.run(["age-keygen", "-o", key], check=True, capture_output=True)
+        recipient = subprocess.check_output(["age-keygen", "-y", key]).strip()
+        self.join = f"BRAIN-JOIN/1 {self.binding} ".encode() + recipient
+        self.keys = []
+        self.console = Mock()
+
+        def press(code):
+            self.keys.append(code)
+            if code == 65293:
+                self.facts.write_text(json.dumps(facts))
+
+        def cloud(command, path, *args):
+            if path == "request-console":
+                self.assertEqual((command, *args), ("server", 10))
+                return {"wss_url": "wss://private.invalid"}
+            return self.hcloud(command, path, *args)
+
+        self.console.press.side_effect = press
+        context = ExitStack()
+        self.addCleanup(context.close)
+        context.enter_context(patch.object(sys, "platform", "darwin"))
+        context.enter_context(patch.dict(os.environ, {"PATH": str(self.parent) + os.pathsep + os.environ["PATH"]}))
+        context.enter_context(patch.object(netboot.hetzner, "hcloud", side_effect=cloud))
+        module = netboot.postboot.installer_console
+        context.enter_context(patch.object(module, "connection", return_value=nullcontext(self.console)))
+        self.qr = context.enter_context(patch.object(module, "read_qr", return_value=self.frame))
+        self.browser = context.enter_context(patch.object(module, "open_login"))
+        context.enter_context(patch.object(netboot.postboot.mac_desktop, "capture",
+                                           side_effect=lambda *args: json.dumps(self.status)))
+
+    def enroll(self, key=None, *flags):
+        os.environ.pop("TS_AUTHKEY", None)
+        if key is not None:
+            os.environ["TS_AUTHKEY"] = key
+        return self.cli("resume", "--step", "enroll", *flags)
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_seal_one_key_only_for_the_current_installed_server(self):
+        self.enrollment_fixture()
+        self.qr.return_value = self.join
+        run = subprocess.run
+        calls = []
+
+        def observe(command, **kwargs):
+            if command[0] == "age":
+                calls.append((command, kwargs.get("env", {})))
+                self.assertEqual(set(kwargs.get("env", {})), {"PATH"})
+            return run(command, **kwargs)
+
+        with patch.object(subprocess, "run", new=observe):
+            output = self.enroll(self.auth)
+        self.assertNotIn(self.auth, output + repr(calls) + (self.run / "ledger.json").read_text())
+        self.assertEqual(self.keys[-1:], [65293])
+        code = "".join(map(chr, self.keys[:-1]))
+        self.assertRegex(code, "^[a-f0-9]+$")
+        sealed = bytes.fromhex(code)
+        self.assertTrue(sealed.startswith(netboot.recovery.AGE))
+        self.assertEqual(netboot.recovery.age(["-d", "-i", str(self.parent / "guest.agekey")], sealed),
+                         self.auth.encode())
+        self.assertEqual(self.qr.call_count, 2)
+        self.browser.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_enrollment_never_sends_on_stale_wrong_or_already_verified_runs(self):
+        self.enrollment_fixture()
+        login = b"https://login.tailscale.com/a/abcdefghijk"
+        changed = self.join.replace(self.binding.encode(), b"a" * 32)
+        for frame, second in ((login, login), (changed, changed), (self.join, changed),
+                              (self.join + b"\n", self.join), (self.join[:-1], self.join), (self.frame, self.frame)):
+            self.qr.side_effect = [frame, second]
+            with self.subTest(frame=frame), self.assertRaises(SystemExit):
+                self.enroll(self.auth)
+        self.qr.side_effect = None
+        self.qr.return_value = self.join
+        ledger = netboot.recovery.load_ledger(self.run)
+        for update in (dict(stage="installed"), dict(stage="recheck-pending"), dict(stage="unlock-required"),
+                       dict(tailnet_ip=self.ip), dict(ssh_pin=self.pin), dict(tls_pin="already paired"),
+                       dict(desktop_paired=True), dict(disk_bytes=1)):
+            netboot.recovery.write_ledger(self.run, ledger | update)
+            with self.subTest(update=update), self.assertRaises(SystemExit):
+                self.enroll(self.auth)
+        self.assertEqual(self.keys, [])
+        self.browser.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_browser_login_requires_explicit_selection_without_an_auth_key(self):
+        self.enrollment_fixture()
+        login = b"https://login.tailscale.com/a/abcdefghijk"
+        self.qr.return_value = login
+        for key in (None, "", "tskey-auth-bad", "tskey-api-" + secrets.token_hex(), self.auth + "\n", self.auth + " "):
+            with self.assertRaises(SystemExit) as error:
+                self.enroll(key)
+            if key:
+                self.assertNotIn(key, str(error.exception))
+        with self.assertRaises(SystemExit):
+            self.enroll(self.auth, "--browser")
+        self.assertEqual(self.keys, [])
+        self.browser.assert_not_called()
+        self.qr.side_effect = [self.join, self.join, login]
+        output = self.enroll(None, "--browser")
+        self.browser.assert_called_once_with([login.decode()])
+        self.assertNotIn(login.decode(), output)
+        self.assertEqual(self.keys, [65293])
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_console_ssh_requires_the_exact_online_peer_and_pinned_guest_proof(self):
+        self.enrollment_fixture()
+        for update in (dict(ID="other"), dict(Online=False), dict(HostName="other"), dict(TailscaleIPs=["100.64.0.9"])):
+            self.status["Peer"] = {"node": self.peer | update}
+            with self.subTest(update=update), self.assertRaises(SystemExit):
+                self.cli("resume", "--step", "verify-guest")
+        for other in (self.peer, self.peer | {"ID": "other", "TailscaleIPs": ["100.64.0.9"]}):
+            self.status["Peer"] = {"node": self.peer, "other": other}
+            with self.assertRaises(SystemExit):
+                self.cli("resume", "--step", "verify-guest")
+        self.status["Peer"] = {"node": self.peer}
+        self.status["BackendState"] = "Stopped"
+        with self.assertRaises(SystemExit):
+            self.cli("resume", "--step", "verify-guest")
+        self.status["BackendState"] = "Running"
+        for wrong in (self.join, self.frame + b"\n", self.frame.replace(self.binding.encode(), b"0"*32),
+                      self.frame.replace(self.pin.encode(), b"SHA256:" + b"A"*43),
+                      self.frame.replace(self.ip.encode(), b"192.0.2.34")):
+            self.qr.return_value = wrong
+            with self.subTest(wrong=wrong), self.assertRaises(SystemExit):
+                self.cli("resume", "--step", "verify-guest")
+        self.qr.return_value = self.frame
+        self.facts.write_text(json.dumps(json.loads(self.facts.read_bytes()) | {"storage": False}))
+        with self.assertRaises(SystemExit):
+            self.cli("resume", "--step", "verify-guest")
+        self.assertEqual(self.keys, [])
+        self.assertNotIn("ssh_pin", netboot.recovery.load_ledger(self.run))
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_console_ssh_can_resume_after_pinning_without_dismissing_a_different_prompt(self):
+        self.enrollment_fixture()
+        self.qr.side_effect = [self.frame, self.join]
+        with self.assertRaises(SystemExit):
+            self.cli("resume", "--step", "verify-guest")
+        self.assertEqual(self.keys, [])
+        self.qr.side_effect = None
+        self.qr.return_value = self.frame
+        original = self.console.press.side_effect
+        self.console.press.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.cli("resume", "--step", "verify-guest")
+        ledger = netboot.recovery.load_ledger(self.run)
+        self.assertEqual((ledger["tailnet_ip"], ledger["ssh_pin"]), (self.ip, self.pin))
+        self.console.press.side_effect = original
+        self.cli("resume", "--step", "verify-guest")
+        self.assertEqual(self.keys, [65293])
+        self.qr.side_effect = AssertionError("Reboot with saved pins must not type at a console")
+        self.cli("resume", "--step", "verify-guest")
+        self.assertEqual(self.keys, [65293])
+        self.assertEqual(netboot.recovery.load_ledger(self.run)["stage"], "installed")
+        self.assertEqual(len(self.applied), 1)
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_slow_first_boot_is_bounded_and_a_late_exit_needs_no_second_return(self):
+        self.enrollment_fixture()
+        self.console.press.side_effect = self.keys.append
+        with patch("time.sleep"), self.assertRaisesRegex(SystemExit, "has not exited"):
+            self.cli("resume", "--step", "verify-guest")
+        self.assertEqual(self.keys, [65293])
+        self.facts.write_text(json.dumps(json.loads(self.facts.read_bytes()) | {"setup": "inactive"}))
+        self.qr.side_effect = AssertionError("The service has exited")
+        self.cli("resume", "--step", "verify-guest")
+        self.assertEqual(self.keys, [65293])
+        self.assertNotIn("pending_ssh_qr", netboot.recovery.load_ledger(self.run))
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_stale_ssh_frame_on_a_stopped_or_completed_guest_never_starts_dismissal(self):
+        self.enrollment_fixture()
+        initial = json.loads(self.facts.read_bytes())
+        for change in (dict(setup="inactive"), dict(setup="failed"), dict(complete=True)):
+            self.facts.write_text(json.dumps(initial | change))
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                self.cli("resume", "--step", "verify-guest")
+            self.assertEqual(self.keys, [])
+            self.assertNotIn("pending_ssh_qr", netboot.recovery.load_ledger(self.run))
+
     @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
     def test_together_and_fresh_desktop_use_checked_password_without_terminal(self):
         facts, ip, pin, *_ = self.pending_fixture()
@@ -767,6 +964,14 @@ class Cli(RunFixture):
         self.assertIn("1"*48, output.getvalue())
         self.assertNotIn("2"*48, output.getvalue())
         self.assertNotIn("3"*40, output.getvalue())
+
+    def test_isolated_private_prompt_still_runs_outside_the_checkout(self):
+        child = subprocess.run([sys.executable, "-IB", ROOT / "scripts/netboot_postboot.py", self.run, "10", "unlock"],
+                               cwd=self.parent, env={"PATH": os.environ["PATH"]}, stdin=subprocess.DEVNULL,
+                               capture_output=True)
+        self.assertNotEqual(child.returncode, 0)
+        self.assertIn(b"foreground private Terminal", child.stderr)
+        self.assertEqual(child.stdout, b"")
 
     def test_fresh_plan_through_missing_state_and_reviewed_teardown(self):
         import json

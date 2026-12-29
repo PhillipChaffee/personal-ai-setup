@@ -374,6 +374,8 @@ def prepare(run_id: str) -> None:
                    storage=storage_config(initial.disk, initial.udev_serial, Path("/sys/firmware/efi").is_dir()),
                    shutdown="poweroff")
     profile["late-commands"] = json.loads((ASSETS / "late-commands.json").read_bytes())
+    profile["late-commands"].append(["install", "-m", "0600", str(ASSETS / "console.sh"),
+                                     "/target/opt/brain-setup/scripts/console.sh"])
     profile["late-commands"].append(["/usr/bin/python3", str(ASSETS / "installer.py"), "finish"])
     profile["error-commands"] = [["/usr/bin/python3", str(ASSETS / "installer.py"), "cleanup"]]
     final = CONFIG.with_suffix(".pending")
