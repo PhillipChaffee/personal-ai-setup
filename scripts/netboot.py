@@ -32,6 +32,7 @@ if __name__ == "__main__":
 import autoinstall  # noqa: E402
 import hetzner  # noqa: E402
 import mac_prompt  # noqa: E402
+import netboot_credentials  # noqa: E402
 import netboot_postboot as postboot  # noqa: E402
 import netboot_recovery as recovery  # noqa: E402
 import netboot_runtime as runtime  # noqa: E402
@@ -525,6 +526,7 @@ def main() -> None:
             cmd.add_argument("--identity", type=Path, help="owner's local age identity for first plan")
             cmd.add_argument("--recipient", help="matching public age recipient for first plan")
     args = parser.parse_args()
+    netboot_credentials.take(args)
     selected = os.environ.get("BRAIN_RECOVERY_SERVER_ID")
     args.recovery_server = int(selected) if selected is not None else None
     os.umask(0o077)

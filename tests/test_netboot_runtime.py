@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,52 @@ PUBLIC = "age1" + "q" * 58
 
 
 class PinnedRuntime(unittest.TestCase):
+    def test_only_the_requested_secret_reaches_a_capable_pinned_runtime(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            skill, source, run = (root / n for n in ("portable", "source", "run"))
+            for folder in (skill / "scripts", source / "scripts", run):
+                folder.mkdir(mode=0o700, parents=True)
+            shutil.copyfile(ROOT / SKILL / LAUNCHER, skill / LAUNCHER)
+            env = dict(HOME=name, PATH=os.environ["PATH"], GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "user.email=test@example.invalid", "-c", "user.name=Test",
+                                                "-c", "commit.gpgsign=false", *args], cwd=source, env=env,
+                                               stderr=subprocess.PIPE, text=True).strip()
+
+            git("init", "-q")
+            (source / "scripts/netboot.py").write_text(
+                'import os, sys\n'
+                'def cli():\n'
+                '    assert not any(os.getenv(k, "absent") in sys.argv for k in ("TOGETHER_API_KEY", "TS_AUTHKEY"))\n'
+                '    print(*(k for k in ("TOGETHER_API_KEY", "TS_AUTHKEY") if k in os.environ))\n')
+            git("add", ".")
+            git("commit", "-qm", "old runtime")
+            old = git("rev-parse", "HEAD")
+            credentials = Path("scripts/netboot_credentials.py")
+            shutil.copyfile(ROOT / credentials, source / credentials)
+            git("add", ".")
+            git("commit", "-qm", "credential-aware runtime")
+            current = git("rev-parse", "HEAD")
+            (skill / "runtime.rev").write_text(current)
+            together, enrollment = secrets.token_hex(), secrets.token_hex()
+            ledger = run / "ledger.json"
+            for revision in (old, current):
+                ledger.write_text(json.dumps(dict(method="terraform-netboot", runtime_rev=revision)))
+                ledger.chmod(0o600)
+                for command, args, allowed in (
+                        ("status", [], ""), ("resume", ["--step", "desktop"], ""),
+                        ("resume", ["--step", "enroll"], "TS_AUTHKEY"),
+                        ("resume", ["--step=together"], "TOGETHER_API_KEY"),
+                        ("resume", ["--ip", "100.64.0.1", "--step", "together"], "TOGETHER_API_KEY")):
+                    with self.subTest(revision=revision, args=args):
+                        proc = subprocess.run([sys.executable, "-IB", str(skill / LAUNCHER), "--checkout", str(source),
+                                               command, str(run), *args], env=dict(env, TOGETHER_API_KEY=together,
+                                               TS_AUTHKEY=enrollment), capture_output=True, text=True)
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                        self.assertEqual(proc.stdout.strip(), allowed if revision == current else "")
+
     def test_offline_pins_render_the_same_bytes_and_preserve_the_operator_checkout(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)

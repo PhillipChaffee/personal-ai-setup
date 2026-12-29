@@ -103,6 +103,20 @@ def resolve(revision: str, source: Path | None, cache: Path, local_only: bool) -
     return checkout
 
 
+def resume_credential(command: str, flags: list[str]) -> dict[str, str]:
+    together = os.environ.pop("TOGETHER_API_KEY", None)
+    enrollment = os.environ.pop("TS_AUTHKEY", None)
+    if command == "resume":
+        selector = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+        selector.add_argument("--step", action="append")
+        choice, _ = selector.parse_known_args(flags)
+        if choice.step == ["together"] and together:
+            return {"TOGETHER_API_KEY": together}
+        if choice.step == ["enroll"] and enrollment:
+            return {"TS_AUTHKEY": enrollment}
+    return {}
+
+
 def main(direct: Path | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkout", type=Path, help="explicit clean trusted checkout containing the pinned commit")
@@ -115,6 +129,7 @@ def main(direct: Path | None = None) -> None:
         # Dispatch detailed option help from the pinned runtime without needing a run.
         sys.argv.insert(2, ".")
     args = parser.parse_args()
+    credential = resume_credential(args.command, args.flags)
     source = args.checkout or direct
     if source is None and SKILL.relative_to(SKILL.parents[1]) == SLUG and (SKILL.parents[1] / ".git").exists():
         source = SKILL.parents[1]
@@ -137,6 +152,9 @@ def main(direct: Path | None = None) -> None:
     code = ("import sys; from pathlib import Path; "
             "sys.path.insert(0, str(Path(sys.argv.pop(1)).parent)); import netboot; netboot.cli()")
     env = os.environ.copy()
+    # Older verified runtimes do not remove step credentials before starting children.
+    if script.with_name("netboot_credentials.py").is_file():
+        env.update(credential)
     env.pop("BRAIN_RECOVERY_SERVER_ID", None)
     if args.recovery_server is not None:
         # All released runtimes enforce the ledger's immutable ID. Newer ones also

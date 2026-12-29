@@ -1,9 +1,11 @@
 """Private Desktop pairing against temporary profiles and a local TLS ACP fixture."""
 from contextlib import redirect_stdout
 import hashlib
+import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
 import json
+import os
 from pathlib import Path
 import ssl
 import subprocess
@@ -139,6 +141,50 @@ class Desktop(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join(5)
+
+    def test_private_pairing_never_passes_ambient_secrets_to_ssh(self):
+        good = subprocess.CompletedProcess([], 0, ("GOOSE_SERVER__SECRET_KEY=" + self.key + "\n").encode(), b"")
+        with patch.dict(os.environ, UNRELATED_SECRET="private", HCLOUD_TOKEN="test", TS_AUTHKEY="test"), \
+                patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+                patch("getpass.getpass", return_value="synthetic-ubuntu"), patch("subprocess.run", return_value=good) as ssh:
+            self.assertEqual(self.d.private_key(self.ip, "test-pin"), self.key)
+            env = ssh.call_args.kwargs.get("env", os.environ)
+            self.assertFalse({"UNRELATED_SECRET", "HCLOUD_TOKEN", "TS_AUTHKEY"} & env.keys())
+
+    def test_recovered_password_cannot_prompt_or_retry_unsafely(self):
+        rejected = subprocess.CompletedProcess([], 1, b"untrusted command output", b"ignored")
+        with patch("getpass.getpass", side_effect=self.fail), patch("subprocess.run", return_value=rejected) as remote:
+            for invalid in ("", "one\ntwo", "one\r"):
+                with self.assertRaisesRegex(SystemExit, "one password"):
+                    self.d.private_key(self.ip, "test-pin", password=invalid)
+            self.assertFalse(remote.called)
+            with self.assertRaisesRegex(SystemExit, "Private SSH or sudo failed") as failed:
+                self.d.private_key(self.ip, "test-pin", password="recovered")
+            self.assertNotIn("untrusted", str(failed.exception))
+            self.assertNotIn("recovered", str(failed.exception))
+            self.assertEqual(remote.call_count, 1)
+
+    def test_automatic_pairing_checks_version_peer_and_profile_before_ssh(self):
+        pin = "SHA256:" + "A"*43
+        offline = dict(HostName="ai-brain", TailscaleIPs=[self.ip], Online=False)
+        for responses in (["other"], ["1.50.1", json.dumps(dict(BackendState="Running", Peer={"one": offline}))]):
+            with patch.object(self.d, "PROFILE", self.profile), patch.object(sys, "platform", "darwin"), \
+                    patch.object(self.d, "capture", side_effect=responses), patch.object(self.d, "private_key") as read:
+                with self.assertRaises(SystemExit):
+                    self.d.connect(self.ip, self.pin, pin, password="recovered")
+                self.assertFalse(read.called)
+                self.assertEqual(json.loads(self.profile.read_bytes())["externalGoosed"]["secret"], "")
+
+    def test_in_process_desktop_check_never_exposes_protocol_errors(self):
+        self.d.save(self.profile, self.profile.read_bytes(), self.settings)
+        peer = dict(HostName="ai-brain", TailscaleIPs=[self.ip], Online=True)
+        status = json.dumps(dict(BackendState="Running", Peer={"one": peer}))
+        with patch.object(self.d, "PROFILE", self.profile), patch.object(sys, "platform", "darwin"), \
+                patch.object(self.d, "capture", side_effect=["1.50.1", status]), \
+                patch.object(self.d, "authenticate", side_effect=http.client.BadStatusLine(self.key)):
+            with self.assertRaisesRegex(SystemExit, "Desktop check stopped") as stopped:
+                self.d.connect(self.ip, self.pin)
+            self.assertNotIn(self.key, str(stopped.exception))
 
     def test_ssh_mismatch_is_not_a_password_retry(self):
         failed = subprocess.CompletedProcess([], 1, b"", b"SSH host key mismatch. Stop and check the console.")

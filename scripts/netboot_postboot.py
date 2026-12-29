@@ -79,11 +79,14 @@ def endpoint(args: argparse.Namespace, ledger: Json) -> tuple[str, str]:
     return str(address), str(pin)
 
 
+def pinned_ssh(ip: str, pin: str, public: Path, command: str) -> list[str]:
+    return [sys.executable, "-IB", str(SCRIPTS / "mac_ssh.py"), "--identity-public", str(public),
+            ip, pin, "sudo -kS -p '' " + command]
+
+
 def ssh(ip: str, pin: str, public: Path, command: str, password: str) -> str:
-    env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "SSH_AUTH_SOCK", "LANG")}
-    result = subprocess.run([sys.executable, "-IB", str(SCRIPTS / "mac_ssh.py"), "--identity-public", str(public), ip, pin,
-                             "sudo -kS -p '' " + command], input=password + "\n", capture_output=True,
-                            text=True, env=env, timeout=120)
+    result = subprocess.run(pinned_ssh(ip, pin, public, command), input=password + "\n", capture_output=True,
+                            text=True, env=mac_desktop.child_env(), timeout=120)
     require(result.returncode == 0, "Pinned SSH, administrator login or guest check failed. Inspect the private console.")
     return result.stdout
 
@@ -127,10 +130,20 @@ def record_guest(run: Path, ledger: Json, ip: str, pin: str, public: Path, passw
     return dict(facts)
 
 
-SETUP_GUARD = """set -eu
-case "$(systemctl show -p ActiveState --value brain-setup.service)" in inactive|failed) ;; *) exit 1;; esac
-if pgrep -f '^(/usr/bin/|/bin/)?bash /opt/brain-setup/scripts/first-boot[.]sh' >/dev/null; then exit 1; fi
-exec bash /opt/brain-setup/scripts/first-boot.sh"""
+def finish_setup(ip: str, pin: str, public: Path, password: str, facts: Json, api_key: str | None) -> None:
+    require(facts["setup"] in ("inactive", "failed"),
+            "The original first-boot service is still active. Finish or exit its private prompt.")
+    key = api_key or ""
+    require(re.fullmatch("[A-Za-z0-9._=-]*", key), "Invalid TOGETHER_API_KEY. Supply a single provider key.")
+    guard = Path(__file__).with_name("netboot_guest_setup.py").read_text()
+    command = shlex.join(["flock", "-n", "/run/brain-netboot-setup.lock", "python3", "-I", "-c",
+                          guard, facts["boot_id"], json.dumps(facts["marker"])])
+    frame = (password + "\nTOGETHER_API_KEY=" + key + "\n").encode()
+    result = subprocess.run(pinned_ssh(ip, pin, public, command), input=frame, env=mac_desktop.child_env(),
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=900)
+    require(result.returncode != 78, "Supply TOGETHER_API_KEY privately for this step and retry.")
+    require(result.returncode == 0, "Private setup stopped. Check the guest and first-boot service before retrying.")
+
 
 CHECK_SETUP = """set -eu
 test -f /opt/brain-setup/.complete
@@ -194,11 +207,7 @@ def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
         return
     require(sys.platform == "darwin", "Use the Linux/manual setup and pairing instructions.")
     if step == "together" and not facts["complete"]:
-        require(facts["setup"] in ("inactive", "failed"),
-                "The original first-boot service is still active. Finish or exit its private prompt.")
-        cmd = "sudo flock -n /run/brain-netboot-setup.lock bash -c " + shlex.quote(SETUP_GUARD)
-        mac_prompt.launch([sys.executable, "-IB", str(SCRIPTS / "mac_ssh.py"), "--identity-public", str(public),
-                           "--tty", ip, pin, cmd])
+        finish_setup(ip, pin, public, password, facts, args.together_api_key)
     tls = verify_setup(ip, pin, public, password, facts["boot_id"])
     require(ledger.get("tls_pin", tls) == tls, "The installed TLS fingerprint changed. Preserve the pairing.")
     ledger.update(stage="setup-verified", tls_pin=tls)
@@ -208,9 +217,9 @@ def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
         require(profile.is_file() and not profile.is_symlink(), "Initialize Desktop and inspect its settings.")
         if not any(mac_desktop.profile(profile.read_bytes()).get("externalGoosed", {}).values()):
             require(not ledger.get("desktop_paired"), "Restore the original verified Desktop pairing before retrying.")
-            mac_prompt.main(["connect", ip, pin, tls, "--identity-public", str(public)])
-        subprocess.run([sys.executable, "-IB", str(SCRIPTS / "mac_desktop.py"), "verify", ip, tls],
-                       check=True, env={k: v for k, v in os.environ.items() if k not in ("HCLOUD_TOKEN", "HCLOUD_CONTEXT")})
+            mac_desktop.connect(ip, tls, pin, public, password=password)
+        else:
+            mac_desktop.connect(ip, tls)
         ledger.update(stage="desktop-verified", desktop_paired=True)
         recovery.write_ledger(run, ledger)
     print(f"Run {ledger['run_id']}, server {server}, {ledger['stage']}. No model request made.")

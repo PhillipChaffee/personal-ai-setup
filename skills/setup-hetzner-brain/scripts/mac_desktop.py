@@ -74,8 +74,12 @@ def authenticate(ip: str, pin: str, secret: str, port: int = 3284) -> None:
         client.close()
 
 
+def child_env() -> dict[str, str]:
+    return {k: os.environ[k] for k in ("PATH", "HOME", "SSH_AUTH_SOCK", "LANG") if k in os.environ}
+
+
 def capture(*args: str) -> str:
-    return subprocess.run(args, check=True, capture_output=True, timeout=10, text=True).stdout.strip()
+    return subprocess.run(args, check=True, capture_output=True, timeout=10, text=True, env=child_env()).stdout.strip()
 
 
 def connected(records: str, ip: str, executable: Callable[[str], str]) -> bool:
@@ -91,7 +95,7 @@ def connected(records: str, ip: str, executable: Callable[[str], str]) -> bool:
 
 def desktop_socket(ip: str) -> bool:
     result = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-iTCP@" + ip + ":3284",
-                             "-sTCP:ESTABLISHED", "-Fpn"], capture_output=True, text=True, timeout=8)
+                             "-sTCP:ESTABLISHED", "-Fpn"], capture_output=True, text=True, timeout=8, env=child_env())
     return result.returncode == 0 and connected(
         result.stdout, ip, lambda pid: capture("/bin/ps", "-p", pid, "-o", "comm="))
 
@@ -143,18 +147,19 @@ def save(path: Path, before: bytes, settings: Pairing) -> None:
         os.replace(tmp, path)
 
 
-def private_key(ip: str, ssh_pin: str, public: Path | None = None) -> str:
-    require(sys.stdin.isatty() and sys.stdout.isatty(), "Use a private Mac Terminal.")
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", getpass.GetPassWarning)
-        pw = getpass.getpass("Ubuntu password for brainadmin (hidden): ")
-    require(pw and "\r" not in pw and "\n" not in pw, "Expected one password.")
+def private_key(ip: str, ssh_pin: str, public: Path | None = None, *, password: str | None = None) -> str:
+    if password is None:
+        require(sys.stdin.isatty() and sys.stdout.isatty(), "Use a private Mac Terminal.")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            password = getpass.getpass("Ubuntu password for brainadmin (hidden): ")
+    require(password and "\r" not in password and "\n" not in password, "Expected one password.")
     # No PTY or terminal echo. The password goes only to sudo over pinned OpenSSH.
     ssh = Path(__file__).with_name("mac_ssh.py")
     identity = ["--identity-public", str(public)] if public else []
-    result = subprocess.run([sys.executable, "-B", str(ssh), *identity, ip, ssh_pin,
+    result = subprocess.run([sys.executable, "-IB", str(ssh), *identity, ip, ssh_pin,
                              "sudo -kS -p '' cat /etc/personal-ai/pairing.env"],
-                            input=(pw + "\n").encode(), capture_output=True, timeout=30)
+                            input=(password + "\n").encode(), capture_output=True, timeout=30, env=child_env())
     require(b"SSH host key mismatch" not in result.stderr, "SSH host key mismatch. Stop and check the console.")
     record = re.fullmatch(rb"GOOSE_SERVER__SECRET_KEY=([a-f0-9]{64})\n?", result.stdout)
     if result.returncode or not record:
@@ -163,25 +168,46 @@ def private_key(ip: str, ssh_pin: str, public: Path | None = None) -> str:
 
 
 def require_quit() -> None:
-    require(subprocess.run(["/usr/bin/pgrep", "-x", "Goose"], capture_output=True, timeout=5).returncode == 1,
+    require(subprocess.run(["/usr/bin/pgrep", "-x", "Goose"], capture_output=True, timeout=5,
+                           env=child_env()).returncode == 1,
             "Quit Goose Desktop before pairing. No update made.")
 
 
-def install(ip: str, pin: str, ssh_pin: str, public: Path | None = None) -> None:
+def install(ip: str, pin: str, ssh_pin: str, public: Path | None = None, *, password: str | None = None) -> None:
     require_quit()
     before = PROFILE.read_bytes()
     blank(before)
     print(f"Pair Goose Desktop to https://{ip}:3284. This saves the pairing key in local Desktop settings.")
-    key = private_key(ip, ssh_pin, public)
+    key = private_key(ip, ssh_pin, public, password=password)
     authenticate(ip, pin, key)
     require_quit()
     save(PROFILE, before, pairing(ip, pin, key))
-    subprocess.run(["/usr/bin/open", "-a", APP], check=True, timeout=10)
+    subprocess.run(["/usr/bin/open", "-a", APP], check=True, timeout=10, env=child_env())
     for _ in range(20):
         if desktop_socket(ip):
             return
         time.sleep(1)
     sys.exit("Pairing saved. Check Desktop and run verify before sending.")
+
+
+def connect(ip: str, pin: str, ssh_pin: str | None = None, public: Path | None = None,
+            *, password: str | None = None) -> None:
+    try:
+        require(sys.platform == "darwin" and ipaddress.IPv4Address(ip) in ipaddress.ip_network("100.64.0.0/10"),
+                "Use the Mac and the verified Tailscale IPv4 address.")
+        require(re.fullmatch(r"(?:[0-9A-F]{2}:){31}[0-9A-F]{2}", pin), "Expected colon-separated TLS SHA-256.")
+        if ssh_pin is not None:
+            require(re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", ssh_pin), "Expected verified SSH pin.")
+        require(capture("/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw",
+                        APP + "/Contents/Info.plist") == "1.50.1", "Use manual pairing for other Desktop versions.")
+        require(PROFILE.is_file() and not PROFILE.is_symlink(), "Initialize Desktop first and check the settings path.")
+        require_peer(json.loads(capture("tailscale", "status", "--json")), ip)
+        if ssh_pin is not None:
+            install(ip, pin, ssh_pin, public, password=password)
+        verify(PROFILE, ip, pin)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException,
+            subprocess.SubprocessError, getpass.GetPassWarning):
+        raise SystemExit("Desktop check stopped. Inspect Tailscale, private SSH and Goose before retrying.") from None
 
 
 def main() -> None:
@@ -192,24 +218,9 @@ def main() -> None:
     parser.add_argument("ssh", nargs="?")
     parser.add_argument("--identity-public", type=Path)
     args = parser.parse_args()
-    ip, pin = str(args.ip), args.tls.upper()
-    require(sys.platform == "darwin" and args.ip in ipaddress.ip_network("100.64.0.0/10"),
-            "Use the Mac and the verified Tailscale IPv4 address.")
-    require(re.fullmatch(r"(?:[0-9A-F]{2}:){31}[0-9A-F]{2}", pin), "Expected colon-separated TLS SHA-256.")
-    if args.mode == "pair":
-        require(re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", args.ssh or ""), "Expected verified SSH pin.")
-    require(capture("/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw",
-                    APP + "/Contents/Info.plist") == "1.50.1", "Use manual pairing for other Desktop versions.")
-    require(PROFILE.is_file() and not PROFILE.is_symlink(), "Initialize Desktop first and check the settings path.")
-    require_peer(json.loads(capture("tailscale", "status", "--json")), ip)
-    if args.mode == "pair":
-        install(ip, pin, args.ssh, args.identity_public)
-    verify(PROFILE, ip, pin)
+    ssh_pin = (args.ssh or "") if args.mode == "pair" else None
+    connect(str(args.ip), args.tls.upper(), ssh_pin, args.identity_public)
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException,
-            subprocess.SubprocessError, getpass.GetPassWarning):
-        sys.exit("Desktop check stopped. Inspect Tailscale, private SSH and Goose before retrying.")
+    main()

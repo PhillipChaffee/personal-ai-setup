@@ -1,8 +1,11 @@
 """Exercise run ownership and approval without an account or network."""
 from contextlib import ExitStack
+import hashlib
 import ipaddress
 import json
 import os
+import secrets
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -51,6 +54,107 @@ class RunFixture(unittest.TestCase):
             "volume": [], "image": [],
         }
         self.state = state(("server", 10), ("firewall", 20), ("ssh_key", 30))
+
+
+class GuestSetup(unittest.TestCase):
+    """Run the exact sudo payload with isolated fake guest paths and executable boundaries."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.boot = "0c17d663-493f-49ce-964d-88f347a69a66"
+        self.marker = json.dumps(dict(run_id="test", server_id=10, disk_serial="HC-123", disk_bytes=343597383680))
+        self.api = secrets.token_hex().encode()
+        self.frame = b"TOGETHER_API_KEY=" + self.api + b"\n"
+        (self.root / "boot").write_text(self.boot)
+        (self.root / "marker").write_text(self.marker)
+        (self.root / "expected").write_text(hashlib.sha256(self.api + b"\n").hexdigest())
+        (self.root / "service").write_text("inactive")
+        for name in ("systemctl", "pgrep", "bash"):
+            program = self.root / name
+            program.write_text("#!" + sys.executable + "\n" + """
+from pathlib import Path
+import hashlib, re, sys
+root = Path(__file__).parent
+if sys.argv[0].endswith("systemctl"):
+    if sys.argv[1] == "show":
+        print((root / "service").read_text())
+    else:
+        assert sys.argv[1:3] == ["is-active", "--quiet"]
+        sys.exit(int((root / "failed-service").exists()))
+elif sys.argv[0].endswith("pgrep"):
+    assert sys.argv[1] == "-f"
+    if (root / "broken-scan").exists():
+        sys.exit(2)
+    process = root / "process"
+    sys.exit(0 if process.exists() and re.search(sys.argv[2], process.read_text()) else 1)
+elif sys.argv[1].endswith("/scripts/setup-brain.sh"):
+    assert len(sys.argv) == 2
+    provider = root / "provider.env"
+    data = sys.stdin.buffer.read()
+    if provider.exists():
+        assert not data
+    else:
+        assert hashlib.sha256(data).hexdigest() == (root / "expected").read_text()
+        provider.write_text("preserved")
+    (root / "started").touch()
+    sys.exit(int((root / "interrupted").exists()))
+else:
+    assert sys.argv[1].endswith("/scripts/check-together.sh") and sys.argv[2:] == ["--check-config"]
+    sys.exit(int((root / "failed-config").exists()))
+""")
+            program.chmod(0o700)
+
+    def execute(self, frame):
+        source = ROOT / "scripts/netboot_guest_setup.py"
+        self.assertTrue(source.exists(), "Missing the non-interactive privileged setup guard")
+        program = source.read_text()
+        for path, substitute in (("/proc/sys/kernel/random/boot_id", "boot"), ("/etc/brain-netboot.json", "marker"),
+                                 ("/opt/brain-setup", ""), ("/etc/personal-ai", "")):
+            program = program.replace(path, str(self.root / substitute))
+        return subprocess.run([sys.executable, "-I", "-c", program, self.boot, self.marker],
+                              input=frame, capture_output=True, timeout=10, env={"PATH": str(self.root)})
+
+    def test_unconsumed_password_or_invalid_frame_cannot_reach_setup(self):
+        for frame in (b"", self.api + b"\n", self.frame.strip(), self.frame + b"extra", b"2"*48 + b"\n" + self.frame,
+                      b"TOGETHER_API_KEY=bad key\n", self.frame + b"\n", b"TOGETHER_API_KEY=\n"):
+            result = self.execute(frame)
+            self.assertEqual(result.returncode, 78 if frame == b"TOGETHER_API_KEY=\n" else 1)
+            self.assertNotIn(self.api, result.stdout + result.stderr)
+            self.assertFalse((self.root / "started").exists())
+
+    def test_busy_guest_failed_scan_changed_identity_or_boot_cannot_reach_setup(self):
+        cases = [("boot", "another"), ("marker", "{}"), ("service", "active"), ("broken-scan", ""),
+                 ("process", "bash /opt/brain-setup/scripts/first-boot.sh"),
+                 ("process", "/bin/bash scripts/setup-brain.sh"), ("process", "tailscale up --hostname=ai-brain")]
+        for name, value in cases:
+            with self.subTest(name=name, value=value):
+                target = self.root / name
+                previous = target.read_bytes() if target.exists() else None
+                target.write_text(value.replace("/opt/brain-setup", str(self.root)))
+                self.assertNotEqual(self.execute(self.frame).returncode, 0)
+                self.assertFalse((self.root / "started").exists())
+                if previous is None:
+                    target.unlink()
+                else:
+                    target.write_bytes(previous)
+
+    def test_retry_after_saved_provider_preserves_it_until_every_check_succeeds(self):
+        (self.root / "service").write_text("failed")
+        frame = self.frame
+        for failure in ("interrupted", "failed-config", "failed-service"):
+            stop = self.root / failure
+            stop.touch()
+            self.assertNotEqual(self.execute(frame).returncode, 0)
+            self.assertTrue((self.root / "provider.env").exists())
+            self.assertFalse((self.root / ".complete").exists())
+            stop.unlink()
+            frame = b"TOGETHER_API_KEY=another\n" if failure == "interrupted" else b"TOGETHER_API_KEY=\n"
+        finished = self.execute(frame)
+        self.assertEqual(finished.returncode, 0, finished.stderr)
+        self.assertEqual((self.root / "provider.env").read_text(), "preserved")
+        self.assertTrue((self.root / ".complete").is_file())
 
 
 class Lifecycle(RunFixture):
@@ -237,6 +341,20 @@ class Cli(RunFixture):
         netboot.recovery.write_ledger(self.run, ledger)
         self.inventory["server"][0]["status"] = "off"
 
+    def test_only_requested_resume_credential_survives_parsing(self):
+        self.awaiting_boot()
+        together, enrollment = secrets.token_hex(), secrets.token_hex()
+        for action, step in [("plan", ""), ("status", ""), ("apply", ""), ("destroy", ""),
+                             ("resume", "together"), ("resume", "desktop"), ("resume", "enroll")]:
+            os.environ.update(TOGETHER_API_KEY=together, TS_AUTHKEY=enrollment)
+            flags = ["--step", step] if step else (["--approve", "unused"] if action == "apply" else [])
+            with self.subTest(action=action, step=step), patch.object(netboot, "operate") as operate:
+                self.cli(action, *flags)
+                self.assertFalse("TOGETHER_API_KEY" in os.environ or "TS_AUTHKEY" in os.environ)
+                args = operate.call_args.args[1]
+                self.assertTrue(getattr(args, "together_api_key", None) == (together if step == "together" else None))
+                self.assertTrue(getattr(args, "ts_authkey", None) == (enrollment if step == "enroll" else None))
+
     def test_resume_after_poweroff_requires_guest_proof(self):
         self.awaiting_boot()
         status = json.loads(self.cli("status"))
@@ -336,6 +454,78 @@ class Cli(RunFixture):
             self.assertEqual(len(self.applied), 1)
 
     @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_together_and_fresh_desktop_use_checked_password_without_terminal(self):
+        facts, ip, pin, *_ = self.pending_fixture()
+        (self.parent / "facts").write_text(json.dumps(facts))
+        tls = ":".join(["AB"] * 32)
+        (self.parent / "endpoint").write_text("\n".join([
+            facts["boot_id"], ip + ":22", ip + ":3284", "sha256 Fingerprint=" + tls]))
+        profile = self.parent / "desktop.json"
+        profile.write_text('{"theme":"dark"}')
+        post = netboot.postboot
+        desktop = post.mac_desktop
+        api, unrelated, key = secrets.token_hex(), secrets.token_hex(), secrets.token_hex()
+        calls = []
+        real_run = subprocess.run
+
+        def invoke(command, *args, **kwargs):
+            self.assertFalse(any(value in repr(command) for value in (api, unrelated, key, "2"*48)))
+            self.assertFalse({"TOGETHER_API_KEY", "TS_AUTHKEY"} & os.environ.keys())
+            if command[2:3] == [str(post.SCRIPTS / "mac_ssh.py")]:
+                self.assertNotIn("--tty", command)
+                self.assertEqual(command[3:7], ["--identity-public", str(self.run.resolve() / "owner-ssh.pub"), ip, pin])
+                self.assertTrue(command[-1].startswith("sudo -kS -p '' "))
+                self.assertFalse({"OTHER_CREDENTIAL", "HCLOUD_TOKEN"} & kwargs["env"].keys())
+                if "flock -n /run/brain-netboot-setup.lock" in command[-1]:
+                    command_line = shlex.split(command[-1])
+                    self.assertEqual(command_line[:10], ["sudo", "-kS", "-p", "", "flock", "-n",
+                                     "/run/brain-netboot-setup.lock", "python3", "-I", "-c"])
+                    self.assertEqual(command_line[10], (ROOT / "scripts/netboot_guest_setup.py").read_text())
+                    self.assertEqual(command_line[11], facts["boot_id"])
+                    self.assertEqual(json.loads(command_line[12]), facts["marker"])
+                    self.assertGreater(kwargs["timeout"], 120)
+                    self.assertTrue(kwargs["input"] == ("2"*48 + "\nTOGETHER_API_KEY=" + api + "\n").encode())
+                    self.assertEqual(kwargs["stdout"], subprocess.DEVNULL)
+                    self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+                    calls.append("setup")
+                    return subprocess.CompletedProcess(command, 0)
+                if command[-1].endswith("cat /etc/personal-ai/pairing.env"):
+                    self.assertTrue(kwargs["input"] == ("2"*48 + "\n").encode())
+                    calls.append("pair")
+                    return subprocess.CompletedProcess(command, 0, ("GOOSE_SERVER__SECRET_KEY=" + key).encode(), b"")
+            if command[0] in ("/usr/bin/pgrep", "/usr/bin/open"):
+                self.assertFalse({"OTHER_CREDENTIAL", "HCLOUD_TOKEN"} & kwargs["env"].keys())
+                if command[0] == "/usr/bin/pgrep":
+                    return subprocess.CompletedProcess(command, 1)
+                self.assertEqual(command[1:], ["-a", desktop.APP])
+                calls.append("open")
+                return subprocess.CompletedProcess(command, 0)
+            return real_run(command, *args, **kwargs)
+
+        peer = {"HostName": "ai-brain", "Online": True, "TailscaleIPs": [ip]}
+        status = json.dumps({"Peer": {"a": peer}, "BackendState": "Running"})
+        with patch.dict(os.environ, PATH=str(self.parent) + os.pathsep + os.environ["PATH"],
+                        TOGETHER_API_KEY=api, TS_AUTHKEY=unrelated, OTHER_CREDENTIAL=unrelated), \
+                patch.object(sys, "platform", "darwin"), patch.object(desktop, "PROFILE", profile), \
+                patch.object(post.mac_prompt, "launch", side_effect=self.fail), \
+                patch.object(desktop.getpass, "getpass", side_effect=self.fail), \
+                patch.object(desktop, "capture", side_effect=["1.50.1", status]), \
+                patch.object(desktop, "authenticate") as authenticate, \
+                patch.object(desktop, "desktop_socket", return_value=True), \
+                patch.object(subprocess, "run", side_effect=invoke):
+            output = self.cli("resume", "--step", "together", "--ip", ip, "--ssh-pin", pin)
+            self.assertIn("setup-verified", output)
+            (self.parent / "facts").write_text(json.dumps(facts | {"complete": True}))
+            output += self.cli("resume", "--step", "desktop")
+            self.assertEqual(calls, ["setup", "pair", "open"])
+            self.assertEqual(authenticate.call_count, 2)
+            self.assertEqual(json.loads(profile.read_bytes()), {"theme": "dark", "externalGoosed": desktop.pairing(ip, tls, key)})
+            self.assertEqual(netboot.recovery.load_ledger(self.run)["stage"], "desktop-verified")
+            for value in (api, unrelated, key, "2"*48):
+                self.assertFalse(value in output or any(value.encode() in p.read_bytes()
+                                 for p in self.run.rglob("*") if p.is_file()))
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
     def test_reboot_and_interrupted_desktop_keep_pairing_and_require_new_proof(self):
         facts, ip, pin, *_ = self.pending_fixture()
         observed = self.parent / "facts"
@@ -351,27 +541,27 @@ class Cli(RunFixture):
         def stage():
             return netboot.recovery.load_ledger(self.run)["stage"]
 
-        real_run = subprocess.run
-        def invoke(command, *args, **kwargs):
-            if command[2:] != [str(post.SCRIPTS / "mac_desktop.py"), "verify", ip, tls]:
-                return real_run(command, *args, **kwargs)
-            self.assertNotIn("HCLOUD_TOKEN", kwargs["env"])
-            with patch.object(post.mac_desktop, "authenticate"), patch.object(post.mac_desktop, "desktop_socket",
-                               return_value=socket_open):
-                post.mac_desktop.verify(profile, ip, tls)
-            return subprocess.CompletedProcess(command, 0)
+        def capture(*args):
+            if args[0] == "/usr/bin/plutil":
+                return "1.50.1"
+            self.assertEqual(args, ("tailscale", "status", "--json"))
+            peer = dict(HostName="ai-brain", Online=True, TailscaleIPs=[ip])
+            return json.dumps(dict(BackendState="Running", Peer={"one": peer}))
 
         with patch.dict(os.environ, {"PATH": str(self.parent) + os.pathsep + os.environ["PATH"]}), \
                 patch.object(sys, "platform", "darwin"), patch.object(post.mac_desktop, "PROFILE", profile), \
-                patch.object(post.mac_prompt, "launch", side_effect=SystemExit("closed")), \
-                patch.object(subprocess, "run", side_effect=invoke):
+                patch.object(post.mac_prompt, "launch", side_effect=self.fail), \
+                patch.object(post.mac_desktop, "capture", side_effect=capture), \
+                patch.object(post.mac_desktop, "authenticate"), \
+                patch.object(post.mac_desktop, "desktop_socket", side_effect=lambda ip: socket_open):
             self.cli("resume", "--step", "verify-guest", "--ip", ip, "--ssh-pin", pin)
             observed.write_text(json.dumps(facts | {"setup": "activating"}))
             with self.assertRaisesRegex(SystemExit, "still active"):
                 self.cli("resume", "--step", "together")
             observed.write_text(json.dumps(facts))
-            with self.assertRaisesRegex(SystemExit, "closed"):
-                self.cli("resume", "--step", "together")
+            for key in ("one\ntwo", "invalid\r", "bad key", "$bad"):
+                with patch.dict(os.environ, TOGETHER_API_KEY=key), self.assertRaisesRegex(SystemExit, "Invalid TOGETHER_API_KEY"):
+                    self.cli("resume", "--step", "together")
             self.assertEqual(stage(), "installed")
             observed.write_text(json.dumps(facts | {"complete": True}))
             self.cli("resume", "--step", "together")
