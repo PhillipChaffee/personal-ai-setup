@@ -23,7 +23,8 @@ import netboot_recovery as recovery  # noqa: E402
 
 Json = dict[str, Any]
 require = recovery.require
-STEPS = ("recover", "power-on", "unlock", "admin-password", "enroll", "verify-guest", "together", "desktop")
+STEPS = ("inspect-disk", "recover", "power-on", "unlock-console", "unlock", "admin-password",
+         "enroll", "verify-guest", "together", "desktop")
 VERIFIED = ("installed", "setup-verified", "desktop-verified")
 RECHECK_PENDING = "recheck-pending"
 BOOTABLE = ("receipt-pending", "disk-approved", "unlock-required", RECHECK_PENDING, *VERIFIED)
@@ -31,8 +32,7 @@ SSH_PIN = r"SHA256:[A-Za-z0-9+/]{43}"
 
 
 def read_copies(run: Path, ledger: Json) -> Json:
-    identity = Path(ledger["identity_file"])
-    require(identity.is_absolute() and identity.is_file(), "The owner's recovery identity is unavailable.")
+    identity = recovery.owner_identity(ledger)
     fingerprint = ledger["recovery_sha256"]
     require(re.fullmatch("[0-9a-f]{64}", fingerprint), "Invalid recorded recovery fingerprint.")
     primary = run / ("recovery-" + fingerprint + ".age")
@@ -46,6 +46,41 @@ def read_copies(run: Path, ledger: Json) -> Json:
     payload = recovery.checked_payload(primary, identity, ledger, binding)
     recovery.verify_copies(primary, backup, identity, cipher, payload)
     return payload
+
+
+def awaiting_unlock(ledger: Json) -> bool:
+    return (ledger.get("method") == "terraform-netboot" and ledger.get("stage") in ("disk-approved", "unlock-required")
+            and type(ledger.get("server_id")) is int and ledger["server_id"] > 0
+            and ledger.get("write_pending") is None and ledger.get("boot_id") is None and "pending_ssh_qr" not in ledger)
+
+
+def unlock_console(run: Path, ledger: Json) -> None:
+    # Echo is disabled. Pixels alone cannot distinguish an empty input buffer from a partial attempt.
+    require(awaiting_unlock(ledger) and ledger.get("power") == "running" and ledger.get("unlock_console") == "armed",
+            "Use --step unlock manually unless this run just powered on the approved disk without an earlier attempt.")
+    if ledger["stage"] == "disk-approved":
+        enrollment.require_initial(ledger)
+    else:
+        endpoint(None, None, ledger)
+    password = read_copies(run, ledger)["luks_password"]
+    try:
+        with installer_console.connection(hetzner.hcloud("server", "request-console", ledger["server_id"])) as console:
+            for sample in range(2):
+                if sample:
+                    time.sleep(.25)
+                require(installer_console.unlock_prompt(console.size, console.frame(800, complete=True)),
+                        "Expected the Ubuntu brain-crypt unlock prompt. Inspect the console or use --step unlock manually.")
+            require(recovery.load_ledger(run) == ledger, "The run changed during console verification.")
+            ledger["unlock_console"] = "attempted"
+            recovery.write_ledger(run, ledger)
+            for char in password:
+                console.press(ord(char))
+            console.press(enrollment.RETURN)
+    except (OSError, KeyboardInterrupt, SystemExit):
+        if ledger.get("unlock_console") == "attempted":
+            raise SystemExit("Unlock outcome uncertain. Inspect the private console and use --step unlock manually.") from None
+        raise
+    print("Unlock submitted once. Confirm the running guest with verify-guest.")
 
 
 def reveal(run: Path, server: int, field: str) -> None:
@@ -152,6 +187,7 @@ def record_guest(run: Path, ledger: Json, ip: str, pin: str, public: Path, passw
             if facts["setup"] != "inactive":
                 return dict(facts)
         ledger.pop("pending_ssh_qr", None)
+        ledger.pop("unlock_console", None)
         ledger.update(stage="installed", boot_id=facts["boot_id"])
     ledger.update(tailnet_ip=ip, ssh_pin=pin)
     recovery.write_ledger(run, ledger)
@@ -226,7 +262,7 @@ def verify_setup(ip: str, pin: str, public: Path, password: str, boot_id: str) -
 
 def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
     step, server = args.step, ledger["server_id"]
-    if step == "recover":
+    if step in ("inspect-disk", "recover"):
         recovery.check_scope(ledger, server)
         require(ledger.get("power") == "running", "Wait for the running installer.")
         return
@@ -235,14 +271,23 @@ def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
         read_copies(run, ledger)
         if ledger.get("power") == "off":
             hetzner.hcloud("server", "poweron", server, action=True)
+            if awaiting_unlock(ledger) and "unlock_console" not in ledger:
+                ledger["unlock_console"] = "armed"
+                recovery.write_ledger(run, ledger)
             print(f"Power-on requested for server {server}. Recheck status and its private console.")
         else:
             require(ledger.get("power") == "running", "Wait for a settled server power state.")
             print(f"Server {server} is already running. Inspect its private console.")
         return
     require(ledger.get("power") == "running", "Wait for the running server. Inspect status before power-on.")
+    if step == "unlock-console":
+        unlock_console(run, ledger)
+        return
     if step in ("unlock", "admin-password"):
         read_copies(run, ledger)
+        if ledger.get("unlock_console") == "armed":
+            ledger.pop("unlock_console")
+            recovery.write_ledger(run, ledger)
         if sys.platform == "linux":
             reveal(run, server, step)
         else:

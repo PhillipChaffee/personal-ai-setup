@@ -187,14 +187,39 @@ def wait_ack(read: Callable[[], bytes], frame: bytes, expected: bytes) -> None:
     raise SystemExit("Receipt acceptance unconfirmed. Inspect the pending run before retrying.")
 
 
+def owner_identity(ledger: Ledger) -> Path:
+    identity = Path(ledger["identity_file"])
+    require(identity.is_absolute() and identity.is_file(), "The owner's recovery identity is unavailable.")
+    return identity
+
+
+def offer_parts(frame: bytes) -> tuple[bytes, bytes]:
+    require(len(frame) <= 4096 and frame.startswith(OFFER), "Expected the live installer recovery QR.")
+    binding, cipher = frame[len(OFFER):len(OFFER)+32], frame[len(OFFER)+32:]
+    require(cipher.startswith(AGE), "Incomplete encrypted recovery frame.")
+    return binding, cipher
+
+
+def inspect_disk(run: Path, ledger: Ledger, frame: bytes) -> Ledger:
+    binding, cipher = offer_parts(frame)
+    digest = hashlib.sha256(frame).hexdigest()
+    require(ledger["stage"] != "receipt-pending" or digest == ledger["offer_sha256"],
+            "The current offer differs from the pending receipt.")
+    with tempfile.NamedTemporaryFile(dir=run) as tmp:
+        tmp.write(cipher)
+        tmp.flush()
+        payload = checked_payload(Path(tmp.name), owner_identity(ledger), ledger, binding)
+    return dict(project=ledger["project"], run_id=ledger["run_id"], server_id=ledger["server_id"],
+                disk_serial=payload["disk_serial"], disk_bytes=payload["disk_bytes"], offer_sha256=digest)
+
+
 def recover(ledger: Ledger, run: Path, server: int, backup: Path, read: Callable[[], bytes],
-            submit: Callable[[str], None], consent: Callable[[str, int], bool],
+            submit: Callable[[str], None], consent: Callable[[str, int], bool] | str,
             recheck: Callable[[], None]) -> tuple[str, int]:
     check_scope(ledger, server)
     require(backup.is_absolute() and not backup.resolve().is_relative_to(run.resolve()),
             "Choose a separate backup file outside the run directory.")
-    identity = Path(ledger["identity_file"])
-    require(identity.is_absolute() and identity.is_file(), "The owner's recovery identity is unavailable.")
+    identity = owner_identity(ledger)
     observed = read()
     pending = ledger["stage"] == "receipt-pending"
     if pending:
@@ -205,24 +230,25 @@ def recover(ledger: Ledger, run: Path, server: int, backup: Path, read: Callable
         binding = inventory_binding(ledger, ledger["disk_serial"], ledger["disk_bytes"])
         frame = OFFER + binding + cipher
     else:
-        require(len(observed) <= 4096 and observed.startswith(OFFER), "Expected the live installer recovery QR.")
         frame = observed
-        binding, cipher = frame[len(OFFER):len(OFFER)+32], frame[len(OFFER)+32:]
-        require(cipher.startswith(AGE), "Incomplete encrypted recovery frame.")
+        binding, cipher = offer_parts(frame)
         primary = run / ("recovery-" + hashlib.sha256(cipher).hexdigest() + ".age")
-        save_copy(primary, cipher)
     offer_hash = hashlib.sha256(frame).hexdigest()
+    if not callable(consent):
+        require(consent == offer_hash, "The offer differs from the approved disk. Inspect it again before recovery.")
     recovery_hash = hashlib.sha256(cipher).hexdigest()
     ack = ACK + offer_hash.encode()
     if pending:
         require(offer_hash == ledger["offer_sha256"] and recovery_hash == ledger["recovery_sha256"]
                 and observed in (frame, ack), "Unrecognized pending outcome. Inspect the installed guest.")
+    else:
+        save_copy(primary, cipher)
     payload = checked_payload(primary, identity, ledger, binding)
     serial, size = payload["disk_serial"], payload["disk_bytes"]
     if not pending:
         save_copy(backup, cipher)
     copies = verify_copies(primary, backup, identity, cipher, payload)
-    if observed == frame:
+    if observed == frame and callable(consent):
         require(consent(serial, size), "Disk erasure declined. No receipt submitted.")
     with exclusive(run / "run.lock"):
         current = load_ledger(run)
@@ -242,6 +268,26 @@ def recover(ledger: Ledger, run: Path, server: int, backup: Path, read: Callable
             wait_ack(read, frame, ack)
         write_ledger(run, record | {"stage": "disk-approved"})
     return serial, size
+
+
+def disk_handoff(run: Path, ledger: Ledger, backup: Path | None, approval: str | None) -> None:
+    """Take the recovery lock first. recover reacquires run.lock only for the final live checks and receipt."""
+    server = ledger["server_id"]
+    with exclusive(run / "recovery.lock"):
+        require(load_ledger(run) == ledger, "The run changed before disk recovery.")
+        check_live(ledger, server)
+        with installer_console.connection(hetzner.hcloud("server", "request-console", server)) as console:
+            if backup is None:
+                with exclusive(run / "run.lock"):
+                    require(load_ledger(run) == ledger, "The run changed during disk inspection.")
+                    print(json.dumps(inspect_disk(run, ledger, installer_console.read_qr(console))))
+                return
+            if approval is None:
+                raise SystemExit("Disk approval missing.")
+            recover(ledger, run, server, backup, lambda: installer_console.read_qr(console),
+                    lambda value: installer_console.submit_recovery(console, value), approval,
+                    lambda: check_live(ledger, server))
+    print("Installer accepted the receipt for the confirmed disk.")
 
 
 def load_ledger(run: Path) -> Ledger:

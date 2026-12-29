@@ -65,13 +65,14 @@ class Console:
     def number(self, n: int) -> int:
         return int.from_bytes(self.read(n), "big")
 
-    def frame(self, rows: int) -> bytes:
+    def frame(self, rows: int, *, complete: bool = False) -> bytes:
         # Keep pixels in memory only. Retain only the requested rows.
         require(self.size == (1280, 800))
         self.ws.send(struct.pack(">BBHHHH", 3, 0, 0, 0, 1280, rows))
         require(self.number(1) == 0)
         self.read(1)
         pixels = bytearray(1280 * rows * 2)
+        covered = bytearray(1280 * rows) if complete else None
         for _ in range(self.number(2)):
             x, y, w, h = struct.unpack(">HHHH", self.read(8))
             require(self.number(4) == 0 and x + w <= 1280 and y + h <= 800)
@@ -79,6 +80,9 @@ class Console:
             for row in range(min(h, rows-y)):
                 start = ((y + row) * 1280 + x) * 2
                 pixels[start:start+w*2] = frame[row*w*2:(row+1)*w*2]
+                if covered is not None:
+                    covered[start//2:start//2+w] = b"\x01" * w
+        require(covered is None or 0 not in covered)
         return bytes(pixels)
 
     def header(self, rows: int = 144) -> str:
@@ -181,6 +185,36 @@ def private(info: Mapping[str, str], mode: str) -> None:
         require(mode == "enroll")
         open_login([read_qr(console).decode("ascii")])
         print("Approve only the expected ai-brain in your Mac browser.")
+
+
+# Ubuntu 24.04 Fixed16 and VGA16, "Please unlock disk brain-crypt:" at column zero
+# or immediately after "Begin: Running /scripts/local-top ... ".
+UNLOCK_LABELS = {
+    248: ("dcefbdf8a8f0ae1796b0e5db8a921d180951b8948005080861cf3d59c3cad25f",
+          "b7907498e981c8549b04488a192de38334afd1f507d787bd0bbbf7449277e7b2"),
+    552: ("08427d724e337923943fa37b6c342004e78cab8bf05a0fe1fedc6a4bc44b51f4",
+          "c00bb51e88b091f02130c96665166f94725345224f29aa70f4e171951b26de97"),
+}
+
+
+def unlock_prompt(size: tuple[int, int], pixels: bytes) -> bool:
+    """Match the complete final line, including the blank space before the blinking cursor."""
+    if size != (1280, 800) or len(pixels) != 1280*800*2:
+        return False
+    try:
+        from PIL import Image
+    except ImportError:
+        sys.exit("Install Pillow in the console environment.")
+    row = Image.frombytes("RGB", (1280, 16), pixels[-1280*16*2:], "raw", "BGR;16")
+    mono = row.convert("L").point(lambda value: 255 if value > 70 else 0, "1")
+    for width, expected in UNLOCK_LABELS.items():
+        glyphs = mono.crop((0, 0, width, 16)).tobytes()
+        if hashlib.sha256(glyphs).hexdigest() in expected:
+            cursor = mono.crop((width+8, 0, width+16, 16)).tobytes()
+            return (mono.crop((width, 0, width+8, 16)).getbbox() is None
+                    and mono.crop((width+16, 0, 1280, 16)).getbbox() is None
+                    and cursor in (bytes(16), bytes(14) + b"\xff\xff"))
+    return False
 
 
 def read_qr(console: Console) -> bytes:

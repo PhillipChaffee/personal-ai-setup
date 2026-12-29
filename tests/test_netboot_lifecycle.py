@@ -1,6 +1,7 @@
 """Exercise run ownership and approval without an account or network."""
 from contextlib import ExitStack
 import hashlib
+import importlib.util
 import ipaddress
 import json
 import os
@@ -21,6 +22,37 @@ import netboot  # noqa: E402
 
 def state(*entries):
     return {netboot.ADDRESSES[key]: value for key, value in entries}
+
+
+def unlock_screen():
+    # Ubuntu Fixed16, "Please unlock disk brain-crypt:" only, one byte per cell per row.
+    glyphs = bytes.fromhex(
+        "00000000000000000000000000000000000000000000000000000000000000"
+        "00000000000000000000000000000000000000000000000000000000000000"
+        "00000000000000000000000000000000000000000000000000000000000000"
+        "00180000000000000018000040000208004000400000080000000000000000"
+        "7c080000000000000008000040000208004000400000080000000000001000"
+        "42080000000000000008000040000200004000400000000000000000001000"
+        "42083c3c3c3c00425c083c3c44003a183c44005c5c3c185c003c5c425c1018"
+        "42084242424200426208424248004608424800626242086200426242627c18"
+        "7c084202404200424208424050004208405000424202084200404242421000"
+        "40087e3e307e0042420842406000420830600042403e08423c404042421000"
+        "400840420c40004242084240500042080c5000424042084200404042421000"
+        "40084042024000424208424048004208024800424042084200404026421018"
+        "4008424642420046420842424400460842440062404608420042401a621018"
+        "403e3c3a3c3c003a423e3c3c42003a3e3c42005c403a3e42003c40025c0c00"
+        "00000000000000000000000000000000000000000000000000000002400000"
+        "0000000000000000000000000000000000000000000000000000003c400000")
+    frame = bytearray(1280*800*2)
+    for i, bits in enumerate(glyphs):
+        offset = ((784 + i//31)*1280 + (i%31)*8)*2
+        for pixel in range(8):
+            if bits & (128 >> pixel):
+                frame[offset + 2*pixel:offset + 2*pixel + 2] = b"\xff\xff"
+    return bytes(frame)
+
+
+UNLOCK_TOOLS = shutil.which("age") and shutil.which("age-keygen") and importlib.util.find_spec("PIL")
 
 
 class RunFixture(unittest.TestCase):
@@ -452,6 +484,244 @@ class Cli(RunFixture):
             self.assertEqual(netboot.recovery.load_ledger(self.run)["stage"], "installed")
             self.cli("resume", "--step", "verify-guest")
             self.assertEqual(len(self.applied), 1)
+
+    def console_fixture(self, stage):
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+
+        self.facts, self.ip, self.pin, _, self.primary, self.backup, self.cipher = self.pending_fixture()
+        ledger = netboot.recovery.load_ledger(self.run)
+        binding = hashlib.sha256(json.dumps(["test", 10, "HC-123", 343597383680, ledger["recipient"]],
+                                           separators=(",", ":")).encode()).digest()
+        self.frame = b"BRAIN-NETBOOT/1 " + binding + self.cipher
+        self.digest = hashlib.sha256(self.frame).hexdigest()
+        if stage == "created":
+            for field in ("disk_serial", "disk_bytes", "offer_sha256", "recovery_sha256", "backup_file"):
+                ledger.pop(field)
+            self.primary.unlink()
+            self.backup.unlink()
+        netboot.recovery.write_ledger(self.run, ledger | {"stage": stage})
+        self.server = self.inventory["server"][0]
+        self.keys = []
+        self.console = Mock(size=(1280, 800))
+        self.console.press.side_effect = self.keys.append
+
+        def cloud(command, path, *args, **kwargs):
+            if command == "server":
+                self.assertEqual(args, (10,))
+                if path == "poweron":
+                    self.assertEqual((self.server["status"], kwargs), ("off", {"action": True}))
+                    self.server["status"] = "running"
+                    return
+                self.assertEqual(path, "request-console")
+                return {"wss_url": "wss://private.invalid"}
+            if path == "/servers/10":
+                return {"server": self.server}
+            if path == "/firewalls/20":
+                return {"firewall": self.inventory["firewall"][0]}
+            return self.hcloud(command, path, *args)
+
+        context = ExitStack()
+        self.addCleanup(context.close)
+        context.enter_context(patch.object(netboot.hetzner, "hcloud", side_effect=cloud))
+        context.enter_context(patch.object(netboot.mac_prompt, "launch", side_effect=AssertionError("Terminal")))
+        module = netboot.postboot.installer_console
+        context.enter_context(patch.object(module, "connection", return_value=nullcontext(self.console)))
+        self.qr = context.enter_context(patch.object(module, "read_qr", return_value=self.frame))
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_private_preview_and_receipt_are_bound_to_the_same_live_offer(self):
+        self.console_fixture("created")
+        preview = json.loads(self.cli("resume", "--step", "inspect-disk"))
+        self.assertEqual(preview, dict(project="trial", run_id="test", server_id=10,
+                                       disk_serial="HC-123", disk_bytes=343597383680, offer_sha256=self.digest))
+        self.assertFalse(any(self.run.rglob("*.age")) or self.backup.exists() or self.keys)
+        self.assertEqual(netboot.recovery.load_ledger(self.run)["stage"], "created")
+        receipt = ("--step", "recover", "--backup", str(self.backup), "--approve-disk", self.digest)
+        # A different, still decryptable offer for the same disk cannot inherit approval.
+        ledger = netboot.recovery.load_ledger(self.run)
+        plain = netboot.recovery.age(["-d", "-i", ledger["identity_file"]], self.cipher)
+        other = self.frame[:-len(self.cipher)] + netboot.recovery.age(["-r", ledger["recipient"]], plain)
+        self.qr.return_value = other
+        with self.assertRaises(SystemExit):
+            self.cli("resume", *receipt)
+        self.assertFalse(any(self.run.rglob("*.age")) or self.backup.exists() or self.keys)
+        self.qr.side_effect = [self.frame, other]
+        with self.assertRaises(SystemExit):
+            self.cli("resume", *receipt)
+        self.assertEqual(self.keys, [])
+        self.qr.side_effect = [self.frame, self.frame, b"BRAIN-ACCEPTED/1 " + self.digest.encode()]
+        output = self.cli("resume", *receipt)
+        self.assertEqual(self.keys, [ord("x"), *[ord("3")]*40, 65293])
+        self.assertEqual(netboot.recovery.load_ledger(self.run)["stage"], "disk-approved")
+        self.assertEqual(self.primary.read_bytes(), self.cipher)
+        self.assertEqual(self.backup.read_bytes(), self.cipher)
+        for field in ("receipt", "luks_password", "admin_password"):
+            self.assertNotIn(json.loads(plain)[field], output)
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_preview_rejects_wrong_recipient_and_changed_disk_or_cloud(self):
+        self.console_fixture("created")
+        for frame in (self.frame[:-10], b"BRAIN-NETBOOT/1 " + bytes(32) + self.cipher):
+            self.qr.return_value = frame
+            with self.assertRaises(SystemExit):
+                self.cli("resume", "--step", "inspect-disk")
+        self.qr.return_value = self.frame
+        with patch.dict(self.server, volumes=[11]), self.assertRaises(SystemExit):
+            self.cli("resume", "--step", "inspect-disk")
+        with patch.dict(os.environ, BRAIN_RECOVERY_SERVER_ID="11"), self.assertRaises(SystemExit):
+            self.cli("resume", "--step", "inspect-disk")
+        Path(netboot.recovery.load_ledger(self.run)["identity_file"]).write_bytes(b"invalid")
+        with self.assertRaises(SystemExit):
+            self.cli("resume", "--step", "inspect-disk")
+        self.assertFalse(any(self.run.rglob("*.age")) or self.backup.exists() or self.keys)
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_pending_ack_requires_the_original_digest_and_never_replays(self):
+        self.console_fixture("receipt-pending")
+        self.qr.return_value = b"BRAIN-ACCEPTED/1 " + self.digest.encode()
+        flags = ("--step", "recover", "--backup", str(self.backup), "--approve-disk")
+        with self.assertRaises(SystemExit):
+            self.cli("resume", *flags, "f"*64)
+        self.assertEqual(netboot.recovery.load_ledger(self.run)["stage"], "receipt-pending")
+        self.cli("resume", *flags, self.digest)
+        self.assertEqual(netboot.recovery.load_ledger(self.run)["stage"], "disk-approved")
+        self.assertEqual(self.keys, [])
+
+    def test_disk_flags_require_one_exact_explicit_recovery_approval(self):
+        from contextlib import redirect_stderr
+        import io
+
+        self.awaiting_boot("created")
+        self.inventory["server"][0]["status"] = "running"
+        backup = ("--backup", str(self.parent / "backup.age"))
+        approve = ("--approve-disk", "e"*64)
+        for step, flags in (("recover", backup), ("recover", approve), ("recover", ("--backup", "x", *approve)),
+                            ("recover", (*backup, "--approve-disk", "e"*63)), ("recover", (*backup, "--approve", "e"*64)),
+                            ("recover", backup + approve + approve), ("recover", backup + backup + approve),
+                            ("recover", ("--step", "recover", *backup, *approve)), ("recover", ("--ip", "100.64.0.1")),
+                            ("inspect-disk", backup + approve), ("unlock-console", approve),
+                            ("inspect-disk", ("--browser",)), ("unlock-console", ("--ssh-pin", "x"))):
+            with self.subTest(step=step, flags=flags), patch.object(netboot, "tf", side_effect=AssertionError), \
+                    redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.cli("resume", "--step", step, *flags)
+
+    def power_on(self):
+        self.server["status"] = "off"
+        self.cli("resume", "--step", "power-on")
+
+    @unittest.skipUnless(UNLOCK_TOOLS, "age tools and Pillow required")
+    def test_console_unlock_once_per_observed_power_on_until_guest_proof(self):
+        self.console_fixture("disk-approved")
+        self.console.frame.return_value = unlock_screen()
+        self.cli("resume", "--step", "power-on")  # already running
+        with self.assertRaises(SystemExit):
+            self.cli("resume", "--step", "unlock-console")
+        self.power_on()
+        self.assertEqual(json.loads(self.cli("status"))["unlock_console"], "armed")
+        self.assertEqual(self.keys, [])
+        output = self.cli("resume", "--step", "unlock-console")
+        self.assertEqual(self.console.frame.call_count, 2)
+        self.assertEqual(self.keys, [*[ord("1")]*48, 65293])
+        self.assertEqual(self.primary.read_bytes(), self.cipher)
+        self.assertEqual(self.backup.read_bytes(), self.cipher)
+        status = json.loads(self.cli("status"))
+        self.assertEqual((status["stage"], status["unlock_console"]), ("disk-approved", "attempted"))
+        for secret in ("1"*48, "2"*48, "3"*40):
+            self.assertNotIn(secret, output + json.dumps(status) + (self.run / "ledger.json").read_text())
+        self.cli("resume", "--step", "power-on")
+        with self.assertRaises(SystemExit):
+            self.cli("resume", "--step", "unlock-console")
+        endpoint = ("--step", "verify-guest", "--ip", self.ip, "--ssh-pin", self.pin)
+        with patch.dict(os.environ, PATH=str(self.parent) + os.pathsep + os.environ["PATH"]):
+            (self.parent / "facts").write_text(json.dumps(self.facts | {"storage": False}))
+            with self.assertRaises(SystemExit):
+                self.cli("resume", *endpoint)
+            self.assertEqual(json.loads(self.cli("status"))["unlock_console"], "attempted")
+            (self.parent / "facts").write_text(json.dumps(self.facts))
+            self.cli("resume", *endpoint)
+        self.assertIsNone(json.loads(self.cli("status")).get("unlock_console"))
+        self.power_on()
+        self.cli("resume", "--step", "unlock-console")
+        self.assertEqual(self.keys, [*[ord("1")]*48, 65293]*2)
+        self.assertEqual(json.loads(self.cli("status"))["stage"], "unlock-required")
+
+    @unittest.skipUnless(UNLOCK_TOOLS, "age tools and Pillow required")
+    def test_console_rejects_unsettled_or_stale_boot_and_changed_recovery(self):
+        self.console_fixture("receipt-pending")
+        self.console.frame.return_value = unlock_screen()
+        self.power_on()
+        with self.assertRaises(SystemExit):
+            self.cli("resume", "--step", "unlock-console")
+        ledger = netboot.recovery.load_ledger(self.run)
+        netboot.recovery.write_ledger(self.run, ledger | {"stage": "disk-approved"})
+        self.power_on()
+        self.server["status"] = "off"
+        self.cli("status")
+        self.server["status"] = "running"
+        with self.assertRaises(SystemExit):
+            self.cli("resume", "--step", "unlock-console")
+        self.power_on()
+        armed = netboot.recovery.load_ledger(self.run)
+        for change in (dict(stage="installed"), dict(stage="recheck-pending"), dict(stage="receipt-pending"),
+                       dict(write_pending="apply"), dict(write_pending="destroy"), dict(pending_ssh_qr={})):
+            netboot.recovery.write_ledger(self.run, armed | change)
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                self.cli("resume", "--step", "unlock-console")
+        netboot.recovery.write_ledger(self.run, armed)
+        self.backup.write_bytes(self.cipher[:-1])
+        with self.assertRaises(SystemExit):
+            self.cli("resume", "--step", "unlock-console")
+        self.assertEqual(self.keys, [])
+
+    @unittest.skipUnless(UNLOCK_TOOLS, "age tools and Pillow required")
+    def test_uncertain_console_input_is_durable_before_the_first_key(self):
+        self.console_fixture("disk-approved")
+        self.power_on()
+        self.console.frame.return_value = unlock_screen()
+
+        def interrupt(code):
+            self.keys.append(code)
+            self.assertEqual(netboot.recovery.load_ledger(self.run)["unlock_console"], "attempted")
+            raise ConnectionError
+
+        self.console.press.side_effect = interrupt
+        with self.assertRaisesRegex(SystemExit, "--step unlock"):
+            self.cli("resume", "--step", "unlock-console")
+        self.power_on()
+        with self.assertRaisesRegex(SystemExit, "--step unlock"):
+            self.cli("resume", "--step", "unlock-console")
+        self.assertEqual(self.keys, [ord("1")])
+
+    @unittest.skipUnless(UNLOCK_TOOLS, "age tools and Pillow required")
+    def test_both_full_screen_reads_must_show_the_exact_final_empty_prompt(self):
+        import struct
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+
+        self.console_fixture("disk-approved")
+        self.power_on()
+        prompt = unlock_screen()
+        last = 1280*16*2
+        changed = bytearray(prompt)
+        changed[-last:-last+2] = b"\xff\xff"
+        typed = bytearray(prompt)
+        typed[-last+512:-last+514] = b"\xff\xff"
+        stale = prompt[last:] + bytes(last)
+        for first, second in ((changed, prompt), (prompt, typed), (prompt, stale), (prompt, prompt[:-2])):
+            self.console.frame.side_effect = [first, second]
+            with self.assertRaises(SystemExit):
+                self.cli("resume", "--step", "unlock-console")
+        self.assertEqual(self.keys, [])
+        # A partial RFB rectangle paints the right label but omits all preceding rows.
+        module = netboot.postboot.installer_console
+        socket = Mock()
+        header = b"RFB 003.008\n\x01\x01" + bytes(4) + struct.pack(">HH", 1280, 800) + bytes(20)
+        partial = struct.pack(">BxHHHHHI", 0, 1, 0, 784, 1280, 16, 0) + prompt[-last:]
+        socket.recv.side_effect = [header, partial, partial]
+        with patch.object(module, "connection", return_value=nullcontext(module.Console(socket))), self.assertRaises(SystemExit):
+            self.cli("resume", "--step", "unlock-console")
+        self.assertFalse(any(call.args[0][0] == 4 for call in socket.send.call_args_list))
 
     def enrollment_fixture(self):
         from contextlib import nullcontext

@@ -169,6 +169,8 @@ def reconcile(ledger: Json, live: Inventory, state: dict[str, int]) -> dict[str,
 
     vm = owned.get("server")
     ledger["power"] = vm.get("status") if vm else None
+    if ledger["power"] == "off" and ledger.get("unlock_console") == "armed":
+        ledger.pop("unlock_console")
     if not retiring and ledger["power"] == "off" and ledger["stage"] in (*postboot.VERIFIED, postboot.RECHECK_PENDING):
         if ledger["stage"] == "desktop-verified":
             ledger["desktop_paired"] = True
@@ -446,6 +448,8 @@ def operate(action: str, args: argparse.Namespace, run: Path, ledger: Json) -> N
     require(revision == runtime.git(ROOT, "rev-parse", "HEAD"), "Select the recorded runtime revision.")
     check_project(ledger)
     if action == "resume":
+        if args.step in ("inspect-disk", "recover", "power-on", "unlock-console"):
+            require(ledger.get("write_pending") is None, "Use status to reconcile the pending cloud write first.")
         postboot.begin_recheck(run, ledger, args.step)
     setup_module(run, ledger)
     selecting = action == "plan" or (action == "destroy" and not args.approve)
@@ -453,7 +457,7 @@ def operate(action: str, args: argparse.Namespace, run: Path, ledger: Json) -> N
     if action == "status":
         print(json.dumps({key: ledger.get(key) for key in ("project", "run_id", "stage", "write_pending",
               "server_id", "firewall_id", "ssh_key_id", "ipv4_id", "ipv6_id", "ipv4", "ipv6_network",
-              "method", "power", "runtime_rev", "boot_id", "tailnet_ip", "ssh_pin", "tls_pin")}, indent=2))
+              "method", "power", "unlock_console", "runtime_rev", "boot_id", "tailnet_ip", "ssh_pin", "tls_pin")}, indent=2))
         return
     require(ledger["stage"] != "destroyed", "This run was retired. Select a fresh run.")
     destroy = action == "destroy"
@@ -513,7 +517,11 @@ def main() -> None:
         cmd = commands.add_parser(action)
         cmd.add_argument("run_dir", type=Path)
         if action == "resume":
-            cmd.add_argument("--step", choices=postboot.STEPS, required=True)
+            cmd.allow_abbrev = False
+            cmd.add_argument("--step", choices=postboot.STEPS, action="append", required=True)
+            cmd.add_argument("--backup", type=Path, action="append", help="separate absolute encrypted backup for recover")
+            cmd.add_argument("--approve-disk", action="append",
+                             help="full offer SHA-256 from inspect-disk, only after explicit disk consent")
             cmd.add_argument("--browser", action="store_true", help="explicitly choose browser sign-in for --step enroll")
             cmd.add_argument("--ip", help="Tailscale IPv4 shown on the authenticated server console")
             cmd.add_argument("--ssh-pin", help="Ed25519 SHA256 fingerprint shown on the same console")
@@ -527,10 +535,18 @@ def main() -> None:
             cmd.add_argument("--identity", type=Path, help="owner's local age identity for first plan")
             cmd.add_argument("--recipient", help="matching public age recipient for first plan")
     args = parser.parse_args()
-    netboot_credentials.take(args)
     if args.action == "resume":
+        require(len(args.step) == 1, "Choose a single resume step.")
+        args.step = args.step[0]
+        if args.backup is not None or args.approve_disk is not None:
+            require(args.step == "recover" and len(args.backup or []) == len(args.approve_disk or []) == 1
+                    and args.backup[0].is_absolute() and re.fullmatch("[a-f0-9]{64}", args.approve_disk[0]),
+                    "Use --step recover with one absolute --backup and one full --approve-disk digest.")
+            args.backup, args.approve_disk = args.backup[0], args.approve_disk[0]
         require(not args.browser or args.step == "enroll", "Choose --browser only for --step enroll.")
-        require(args.step != "enroll" or (args.ip is None and args.ssh_pin is None), "Supply SSH pins at verify-guest.")
+        require(args.step in ("verify-guest", "together", "desktop") or (args.ip is None and args.ssh_pin is None),
+                "Supply SSH pins at verify-guest.")
+    netboot_credentials.take(args)
     selected = os.environ.get("BRAIN_RECOVERY_SERVER_ID")
     args.recovery_server = int(selected) if selected is not None else None
     os.umask(0o077)
@@ -556,7 +572,10 @@ def main() -> None:
                     "Select an empty private directory for the first plan.")
             ledger = prepare(run, args)
         operate(args.action, args, run, ledger)
-    if args.action == "resume" and args.step == "recover":
+    if args.action == "resume" and args.step in ("inspect-disk", "recover"):
+        if args.step == "inspect-disk" or args.backup is not None:
+            recovery.disk_handoff(run, ledger, args.backup, args.approve_disk)
+            return
         require(sys.platform == "darwin", "Use the owner's foreground Mac for the recovery handoff.")
         server = args.recovery_server if args.recovery_server is not None else ledger["server_id"]
         recovery.launch_recovery(run, server, mac_prompt.launch)
