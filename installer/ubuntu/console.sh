@@ -40,7 +40,8 @@ show_ssh() {
   [[ $id =~ ^[a-zA-Z0-9]{1,32}$ ]]
   ip=$(tailscale ip -4)
   pin=$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f2)
-  show_console_qr SSH "$id $ip $pin"
+  boot=$(sha256sum /proc/sys/kernel/random/boot_id | cut -c1-16)
+  show_console_qr SSH "$boot $id $ip ${pin#SHA256:}"
   trap clear_console EXIT
   read -rt 600 -p "$ip $pin | Mac verify-guest or Return. " _
   exit 0

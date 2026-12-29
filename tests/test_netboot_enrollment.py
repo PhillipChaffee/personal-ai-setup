@@ -26,6 +26,8 @@ class FirstBoot(unittest.TestCase):
         self.root = Path(work.name).resolve()
         scripts = self.root / "scripts"
         scripts.mkdir()
+        self.boot = self.root / "boot-id"
+        self.boot.write_text("0c17d663-493f-49ce-964d-88f347a69a66\n")
         self.marker = self.root / "marker"
         self.marker.write_text(json.dumps(dict(run_id="test", server_id=42, disk_serial="disk", disk_bytes=999)))
         self.binding = hashlib.sha256(self.marker.read_bytes()).hexdigest()[:32]
@@ -46,7 +48,7 @@ class FirstBoot(unittest.TestCase):
         helper = ROOT / "installer/ubuntu/console.sh"
         if helper.exists():
             self.helper.write_text(helper.read_text().replace("/run/", str(self.root) + "/").replace(
-                "/etc/brain-netboot.json", str(self.marker)))
+                "/etc/brain-netboot.json", str(self.marker)).replace("/proc/sys/kernel/random/boot_id", str(self.boot)))
         boundaries = self.root / "stubs"
         boundaries.write_text(r"""
 apt-get() { echo "$*" >>packages; }
@@ -128,11 +130,23 @@ assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o7
         child = self.launch()
         child.stdin.write(self.seal(child) + b"\n")
         child.stdin.flush()
-        self.assertEqual(self.read(child, "SSH"), b"n123CNTRL 100.64.0.8 SHA256:" + b"A"*43)
+        tag = hashlib.sha256(self.boot.read_bytes()).hexdigest()[:16].encode()
+        self.assertEqual(self.read(child, "SSH"), tag + b" n123CNTRL 100.64.0.8 " + b"A"*43)
         self.finish(child, b"\n", True)
         self.assertTrue((self.root / "sealed-key-used").exists())
         for name in ("browser", "provider-prompt", ".complete"):
             self.assertFalse((self.root / name).exists())
+
+    def test_ssh_qr_changes_with_the_boot_even_when_the_host_key_is_unchanged(self):
+        self.status.write_text("Running")
+        frames = []
+        for digit in ("6", "7"):
+            self.boot.write_text("0c17d663-493f-49ce-964d-88f347a69a6" + digit + "\n")
+            child = self.launch()
+            frames.append(self.read(child, "SSH"))
+            self.finish(child, b"\n", True)
+        self.assertNotEqual(frames[0].split()[0], frames[1].split()[0])
+        self.assertEqual(frames[0].split()[1:], frames[1].split()[1:])
 
     def test_empty_return_selects_browser_and_joined_guest_never_consumes_a_key(self):
         child = self.launch()

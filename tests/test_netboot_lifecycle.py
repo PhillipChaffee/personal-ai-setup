@@ -467,7 +467,9 @@ class Cli(RunFixture):
         self.auth = "tskey-auth-" + secrets.token_hex(6) + "-" + secrets.token_hex(16)
         self.peer = {"ID": "n123CNTRL", "HostName": "ai-brain", "Online": True, "TailscaleIPs": [ip]}
         self.status = {"BackendState": "Running", "Peer": {"node": self.peer}}
-        self.frame = f"BRAIN-SSH/1 {self.binding} {self.peer['ID']} {ip} {pin}".encode()
+        self.boot_tag = hashlib.sha256((facts["boot_id"] + "\n").encode()).hexdigest()[:16].encode()
+        self.digest = pin.removeprefix("SHA256:").encode()
+        self.frame = f"BRAIN-SSH/1 {self.binding} {self.boot_tag.decode()} {self.peer['ID']} {ip} ".encode() + self.digest
         key = self.parent / "guest.agekey"
         subprocess.run(["age-keygen", "-o", key], check=True, capture_output=True)
         recipient = subprocess.check_output(["age-keygen", "-y", key]).strip()
@@ -590,7 +592,8 @@ class Cli(RunFixture):
             self.cli("resume", "--step", "verify-guest")
         self.status["BackendState"] = "Running"
         for wrong in (self.join, self.frame + b"\n", self.frame.replace(self.binding.encode(), b"0"*32),
-                      self.frame.replace(self.pin.encode(), b"SHA256:" + b"A"*43),
+                      self.frame.replace(self.digest, b"A"*43), self.frame[:-1], self.frame + b"A",
+                      self.frame.replace(self.digest, self.pin.encode()),
                       self.frame.replace(self.ip.encode(), b"192.0.2.34")):
             self.qr.return_value = wrong
             with self.subTest(wrong=wrong), self.assertRaises(SystemExit):
@@ -672,6 +675,42 @@ class Cli(RunFixture):
             self.cli("resume", "--step", "verify-guest")
         self.assertEqual(self.keys, [])
         self.assert_dismissal_pending(pending)
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_reboot_during_ssh_final_qr_read_gets_no_return(self):
+        pending = self.interrupt_console()
+        reads = []
+
+        def read(_):
+            reads.append(True)
+            if len(reads) == 1:
+                return self.frame
+            boot = self.reboot_guest("activating")
+            tag = hashlib.sha256((boot + "\n").encode()).hexdigest()[:16].encode()
+            return self.frame.replace(self.boot_tag, tag)
+
+        self.qr.side_effect = read
+        with patch("time.sleep"), self.assertRaises(SystemExit):
+            self.cli("resume", "--step", "verify-guest")
+        self.assertEqual(len(reads), 2)
+        self.assertEqual(self.keys, [])
+        self.assert_dismissal_pending(pending)
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_wrong_ssh_boot_tag_never_persists_the_endpoint(self):
+        self.enrollment_fixture()
+        for tag in (b"1"*16, b"x"*16, b"1"*15):
+            self.qr.return_value = self.frame.replace(self.boot_tag, tag)
+            with self.subTest(tag=tag), self.assertRaises(SystemExit):
+                self.cli("resume", "--step", "verify-guest")
+            self.assertEqual(self.keys, [])
+            ledger = netboot.recovery.load_ledger(self.run)
+            for key in ("ssh_pin", "tailnet_ip", "pending_ssh_qr"):
+                self.assertNotIn(key, ledger)
+        self.qr.return_value = self.frame
+        self.cli("resume", "--step", "verify-guest")
+        self.assertEqual(self.keys, [65293])
+        self.assertEqual(netboot.recovery.load_ledger(self.run)["ssh_pin"], self.pin)
 
     @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
     def test_reboot_during_ssh_exit_poll_preserves_pending_verification(self):

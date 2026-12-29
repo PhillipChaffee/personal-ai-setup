@@ -129,14 +129,17 @@ def require_console_prompt(facts: Json) -> None:
 
 
 def record_guest(run: Path, ledger: Json, ip: str, pin: str, public: Path, password: str,
-                 pending_qr: str | None = None, *, manual: bool = False) -> Json:
+                 pending_qr: tuple[str, str] | None = None, *, manual: bool = False) -> Json:
     collector = Path(__file__).with_name("netboot_guest.py").read_text()
     facts = json.loads(ssh(ip, pin, public, "python3 -I -c " + shlex.quote(collector), password))
     prove(ledger, facts, ip)
     if pending_qr:
         require_console_prompt(facts)
-        # The displayed SSH identity survives reboot. Authorization to press Return does not.
-        pending = {"sha256": pending_qr, "boot_id": facts["boot_id"]}
+        digest, boot_tag = pending_qr
+        # Match the guest's sha256sum of /proc/sys/kernel/random/boot_id, including its newline.
+        require(hashlib.sha256((facts["boot_id"] + "\n").encode()).hexdigest()[:16] == boot_tag,
+                "The console and pinned SSH guest report different boots.")
+        pending = {"sha256": digest, "boot_id": facts["boot_id"]}
         ledger.update(stage=RECHECK_PENDING, boot_id=None, pending_ssh_qr=pending)
     else:
         if "pending_ssh_qr" in ledger and not manual:
@@ -165,12 +168,12 @@ def verify_console(run: Path, ledger: Json, public: Path, password: str) -> Json
             return facts
         require_console_prompt(facts)
     with installer_console.connection(hetzner.hcloud("server", "request-console", ledger["server_id"])) as console:
-        frame, address, fingerprint = enrollment.ssh_offer(console, ledger)
+        frame, address, fingerprint, boot_tag = enrollment.ssh_offer(console, ledger)
         ip, pin = endpoint(address, fingerprint, ledger)
         digest = hashlib.sha256(frame).hexdigest()
         require(not pending or pending["sha256"] == digest, "The pending console SSH identity changed.")
         # Console reconnection can span a reboot. Recheck after reading the offer.
-        facts = record_guest(run, ledger, ip, pin, public, password, None if pending else digest)
+        facts = record_guest(run, ledger, ip, pin, public, password, None if pending else (digest, boot_tag))
         if facts["setup"] == "inactive":
             return facts
         require_console_prompt(facts)

@@ -79,17 +79,18 @@ def enroll(ledger: Json, key: str | None, browser: bool) -> None:
         print("Approve only the expected ai-brain in your Mac browser.")
 
 
-def ssh_offer(console: installer_console.Console, ledger: Json) -> tuple[bytes, str, str]:
+def ssh_offer(console: installer_console.Console, ledger: Json) -> tuple[bytes, str, str, str]:
     frame = installer_console.read_qr(console)
-    offer = re.fullmatch(rf"BRAIN-SSH/1 {binding(ledger)} ([A-Za-z0-9]{{1,32}}) ([0-9.]{{7,15}}) (\S+)",
+    offer = re.fullmatch(rf"BRAIN-SSH/1 {binding(ledger)} "
+                         r"([0-9a-f]{16}) ([A-Za-z0-9]{1,32}) ([0-9.]{7,15}) ([A-Za-z0-9+/]{43})",
                          frame.decode("ascii"))
     if not offer:
         raise SystemExit("Expected an SSH QR for this installed server.")
-    node, ip, pin = offer.groups()
+    boot_tag, node, ip, pin = offer.groups()
     status = json.loads(mac_desktop.capture("tailscale", "status", "--json"))
     mac_desktop.require_peer(status, ip)
     matches = [peer for peer in status["Peer"].values()
                if peer.get("ID") == node or peer.get("HostName") == "ai-brain" and peer.get("Online") is True]
     require(len(matches) == 1 and matches[0].get("ID") == node and isinstance(matches[0].get("TailscaleIPs"), list)
             and matches[0]["TailscaleIPs"].count(ip) == 1, "Verify the exact peer on the Mac's tailnet.")
-    return frame, ip, pin
+    return frame, ip, "SHA256:" + pin, boot_tag
