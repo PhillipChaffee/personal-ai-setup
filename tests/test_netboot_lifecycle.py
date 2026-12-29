@@ -626,6 +626,92 @@ class Cli(RunFixture):
         self.assertEqual(netboot.recovery.load_ledger(self.run)["stage"], "installed")
         self.assertEqual(len(self.applied), 1)
 
+    def interrupt_console(self):
+        self.enrollment_fixture()
+        self.console.press.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.cli("resume", "--step", "verify-guest")
+        self.console.press.side_effect = self.keys.append
+        return netboot.recovery.load_ledger(self.run)["pending_ssh_qr"]
+
+    def reboot_guest(self, setup):
+        facts = json.loads(self.facts.read_bytes())
+        facts.update(boot_id="fb4d1531-0289-47bd-a4c8-b47883472a81", setup=setup)
+        self.facts.write_text(json.dumps(facts))
+        return facts["boot_id"]
+
+    def assert_dismissal_pending(self, pending):
+        ledger = netboot.recovery.load_ledger(self.run)
+        self.assertEqual(ledger["stage"], "recheck-pending")
+        self.assertIsNone(ledger["boot_id"])
+        self.assertEqual(ledger["pending_ssh_qr"], pending)
+        self.assertEqual((ledger["tailnet_ip"], ledger["ssh_pin"]), (self.ip, self.pin))
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_identical_ssh_qr_after_reboot_cannot_receive_return(self):
+        pending = self.interrupt_console()
+        self.inventory["server"][0]["status"] = "off"
+        self.assertEqual(json.loads(self.cli("status"))["stage"], "unlock-required")
+        self.inventory["server"][0]["status"] = "running"
+        self.reboot_guest("activating")
+        with patch("time.sleep"), self.assertRaisesRegex(SystemExit, "rebooted"):
+            self.cli("resume", "--step", "verify-guest")
+        self.assertEqual(self.keys, [])
+        self.assert_dismissal_pending(pending)
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_reboot_during_ssh_console_reconnect_gets_no_return(self):
+        pending = self.interrupt_console()
+
+        def same_qr_after_reboot(_):
+            self.reboot_guest("activating")
+            return self.frame
+
+        self.qr.side_effect = same_qr_after_reboot
+        with patch("time.sleep"), self.assertRaisesRegex(SystemExit, "rebooted"):
+            self.cli("resume", "--step", "verify-guest")
+        self.assertEqual(self.keys, [])
+        self.assert_dismissal_pending(pending)
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_reboot_during_ssh_exit_poll_preserves_pending_verification(self):
+        self.enrollment_fixture()
+        saved = []
+
+        def reboot_after_return(key):
+            self.keys.append(key)
+            saved.append(netboot.recovery.load_ledger(self.run)["pending_ssh_qr"])
+            self.reboot_guest("inactive")
+
+        self.console.press.side_effect = reboot_after_return
+        with patch("time.sleep"), self.assertRaisesRegex(SystemExit, "rebooted"):
+            self.cli("resume", "--step", "verify-guest")
+        self.assertEqual(self.keys, [65293])
+        self.assert_dismissal_pending(saved[0])
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_only_independent_manual_ssh_proof_replaces_a_pending_boot(self):
+        pending = self.interrupt_console()
+        boot = self.reboot_guest("inactive")
+        self.qr.side_effect = AssertionError("The replacement boot must not get console input")
+        for step, flags in (("verify-guest", []), ("verify-guest", ["--ip", self.ip]),
+                            ("together", ["--ip", self.ip, "--ssh-pin", self.pin]), ("desktop", [])):
+            with self.subTest(step=step, flags=flags), self.assertRaisesRegex(SystemExit, "rebooted"):
+                self.cli("resume", "--step", step, *flags)
+            self.assert_dismissal_pending(pending)
+        flags = ["--step", "verify-guest", "--ip", self.ip, "--ssh-pin", self.pin]
+        original = json.loads(self.facts.read_bytes())
+        self.facts.write_text(json.dumps(original | {"storage": False}))
+        with self.assertRaises(SystemExit):
+            self.cli("resume", *flags)
+        self.assert_dismissal_pending(pending)
+        self.facts.write_text(json.dumps(original))
+        self.cli("resume", *flags)
+        self.assertEqual(self.keys, [])
+        ledger = netboot.recovery.load_ledger(self.run)
+        self.assertNotIn("pending_ssh_qr", ledger)
+        self.assertEqual((ledger["stage"], ledger["boot_id"]), ("installed", boot))
+
     @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
     def test_slow_first_boot_is_bounded_and_a_late_exit_needs_no_second_return(self):
         self.enrollment_fixture()

@@ -129,16 +129,28 @@ def require_console_prompt(facts: Json) -> None:
 
 
 def record_guest(run: Path, ledger: Json, ip: str, pin: str, public: Path, password: str,
-                 pending_qr: str | None = None) -> Json:
+                 pending_qr: str | None = None, *, manual: bool = False) -> Json:
     collector = Path(__file__).with_name("netboot_guest.py").read_text()
     facts = json.loads(ssh(ip, pin, public, "python3 -I -c " + shlex.quote(collector), password))
     prove(ledger, facts, ip)
     if pending_qr:
         require_console_prompt(facts)
-        ledger["pending_ssh_qr"] = pending_qr
-    elif facts["setup"] == "inactive":
+        # The displayed SSH identity survives reboot. Authorization to press Return does not.
+        pending = {"sha256": pending_qr, "boot_id": facts["boot_id"]}
+        ledger.update(stage=RECHECK_PENDING, boot_id=None, pending_ssh_qr=pending)
+    else:
+        if "pending_ssh_qr" in ledger and not manual:
+            pending = ledger["pending_ssh_qr"]
+            require(isinstance(pending, dict) and isinstance(pending.get("sha256"), str)
+                    and re.fullmatch("[a-f0-9]{64}", pending["sha256"]),
+                    "Check the previously recorded console identity.")
+            require(pending.get("boot_id") == facts["boot_id"],
+                    "The guest rebooted. Confirm --ip and --ssh-pin independently and use verify-guest.")
+            if facts["setup"] != "inactive":
+                return dict(facts)
         ledger.pop("pending_ssh_qr", None)
-    ledger.update(stage="installed", boot_id=facts["boot_id"], tailnet_ip=ip, ssh_pin=pin)
+        ledger.update(stage="installed", boot_id=facts["boot_id"])
+    ledger.update(tailnet_ip=ip, ssh_pin=pin)
     recovery.write_ledger(run, ledger)
     return dict(facts)
 
@@ -147,8 +159,6 @@ def verify_console(run: Path, ledger: Json, public: Path, password: str) -> Json
     """Save the proven endpoint before Return. An interrupted run can finish this prompt only."""
     pending = ledger.get("pending_ssh_qr")
     if "pending_ssh_qr" in ledger:
-        require(isinstance(pending, str) and re.fullmatch("[a-f0-9]{64}", pending),
-                "Check the previously recorded console identity.")
         ip, pin = endpoint(None, None, ledger)
         facts = record_guest(run, ledger, ip, pin, public, password)
         if facts["setup"] == "inactive":
@@ -158,15 +168,17 @@ def verify_console(run: Path, ledger: Json, public: Path, password: str) -> Json
         frame, address, fingerprint = enrollment.ssh_offer(console, ledger)
         ip, pin = endpoint(address, fingerprint, ledger)
         digest = hashlib.sha256(frame).hexdigest()
-        require(not pending or pending == digest, "The pending console SSH identity changed.")
-        if not pending:
-            facts = record_guest(run, ledger, ip, pin, public, password, digest)
+        require(not pending or pending["sha256"] == digest, "The pending console SSH identity changed.")
+        # Console reconnection can span a reboot. Recheck after reading the offer.
+        facts = record_guest(run, ledger, ip, pin, public, password, None if pending else digest)
+        if facts["setup"] == "inactive":
+            return facts
+        require_console_prompt(facts)
         enrollment.unchanged(console, frame)
         console.press(enrollment.RETURN)
     for delay in (.25, .5, 1):
         time.sleep(delay)
         current = record_guest(run, ledger, ip, pin, public, password)
-        require(current["boot_id"] == facts["boot_id"], "The guest rebooted during verification.")
         if current["setup"] == "inactive":
             return current
     raise SystemExit("First boot has not exited. Check the console and resume verify-guest.")
@@ -250,8 +262,12 @@ def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
     password = read_copies(run, ledger)["admin_password"]
     public = run / "owner-ssh.pub"
     recovery.save_copy(public, (ledger["owner_ssh_public_key"] + "\n").encode())
-    facts = (verify_console(run, ledger, public, password) if discover
-             else record_guest(run, ledger, ip, pin, public, password))
+    if discover:
+        facts = verify_console(run, ledger, public, password)
+    else:
+        manual = step == "verify-guest" and bool(args.ip and args.ssh_pin)
+        facts = record_guest(run, ledger, ip, pin, public, password, manual=manual)
+        require("pending_ssh_qr" not in ledger, "Resume verify-guest to finish the first-boot prompt.")
     if step == "verify-guest":
         print(f"Verified installed Ubuntu and encrypted root on server {server} for boot {facts['boot_id']}.")
         return
