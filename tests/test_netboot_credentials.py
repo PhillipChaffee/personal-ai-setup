@@ -27,7 +27,9 @@ class Dialog(unittest.TestCase):
         self.dialog = self.enterContext(patch.object(subprocess, "run"))
 
     def test_one_masked_dialog_with_no_ambient_secrets_or_terminal(self):
-        for name, key, label in (("TS_AUTHKEY", self.auth, b"Tailscale"), ("TOGETHER_API_KEY", self.provider, b"Together")):
+        for name, key, label in (("TS_AUTHKEY", self.auth, b"Tailscale"),
+                                 ("TOGETHER_API_KEY", self.provider, b"Together"),
+                                 ("TOGETHER_API_KEY", "legacy_KEY-value.1==", b"Together")):
             with self.subTest(name=name):
                 self.dialog.reset_mock()
                 self.dialog.return_value = subprocess.CompletedProcess([], 0, (key + "\n").encode(), b"")
@@ -45,7 +47,7 @@ class Dialog(unittest.TestCase):
                 self.assertIn(b"giving up after", script)
                 self.assertNotIn(b"System Events", script)
                 self.assertNotIn(b"clipboard", script)
-                for value in (self.auth, self.provider):
+                for value in (self.auth, self.provider, key):
                     self.assertNotIn(value, repr(self.dialog.call_args) + self.out.getvalue())
 
     def test_cancel_timeout_malformed_and_wrong_key_never_return_output_or_retry(self):
@@ -53,6 +55,12 @@ class Dialog(unittest.TestCase):
                                     ("TS_AUTHKEY", 0, (self.provider + "\n").encode()),
                                     ("TS_AUTHKEY", 0, b"tskey-auth-bad\n"),
                                     ("TOGETHER_API_KEY", 0, (self.auth + "\n").encode()),
+                                    ("TOGETHER_API_KEY", 0, b"tskey-auth-bad\n"),
+                                    ("TOGETHER_API_KEY", 0, b"tskey-client-example\n"),
+                                    ("TOGETHER_API_KEY", 0, b"tgo_v1_example\n"),
+                                    ("TOGETHER_API_KEY", 0, b"tgp_v1_\n"),
+                                    ("TOGETHER_API_KEY", 0, b"tgp_v1_.-=\n"),
+                                    ("TOGETHER_API_KEY", 0, b"=\n"),
                                     ("TOGETHER_API_KEY", 0, b""),
                                     ("TOGETHER_API_KEY", 0, b"\n"),
                                     ("TOGETHER_API_KEY", 0, b"invalid key\n"),

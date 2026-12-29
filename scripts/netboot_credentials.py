@@ -16,8 +16,11 @@ PROMPTS = {
 def checked(name: str, value: str) -> str:
     if name == "TS_AUTHKEY" and AUTH_KEY.fullmatch(value):
         return value
-    if name == "TOGETHER_API_KEY" and re.fullmatch(r"[A-Za-z0-9._=-]+", value) and not AUTH_KEY.fullmatch(value):
-        return value
+    if name == "TOGETHER_API_KEY" and not value.startswith(("tskey-", "tgo_")):
+        # Legacy project keys are opaque. A modern project prefix alone carries no key material.
+        body = value.removeprefix("tgp_v1_")
+        if re.fullmatch(r"[A-Za-z0-9._=-]+", body) and re.search(r"[A-Za-z0-9]", body):
+            return value
     raise SystemExit("Invalid TS_AUTHKEY." if name == "TS_AUTHKEY" else "Invalid TOGETHER_API_KEY.")
 
 

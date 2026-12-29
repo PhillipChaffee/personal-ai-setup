@@ -1152,35 +1152,34 @@ class Cli(RunFixture):
         (self.parent / "endpoint").write_text("\n".join([
             facts["boot_id"], ip + ":22", ip + ":3284", "sha256 Fingerprint=" + ":".join(["AB"] * 32)]))
         self.api = "tgp_v1_" + secrets.token_hex()
+        self.dialog_answer = self.api
         self.events = []
         self.statuses = []
         real_run = subprocess.run
 
         def invoke(command, *args, **kwargs):
             self.assertNotIn(self.api, repr(command))
+            if command[0] == "/usr/bin/osascript":
+                self.assertIn(b"Together", kwargs["input"])
+                self.events.append("ask")
+                return subprocess.CompletedProcess(command, 0, (self.dialog_answer + "\n").encode(), b"")
             if command[2:3] == [str(netboot.SKILL / "mac_ssh.py")] and "flock -n" in command[-1]:
+                self.assertTrue(self.statuses, "Unexpected private setup or credential retry")
                 self.assertEqual(command[5:7], [ip, pin])
                 self.assertFalse({"TS_AUTHKEY", "TOGETHER_API_KEY", "HCLOUD_TOKEN"} & kwargs["env"].keys())
                 self.assertEqual(kwargs["stdout"], subprocess.DEVNULL)
                 self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
                 prefix = b"2"*48 + b"\nTOGETHER_API_KEY="
                 self.assertIn(kwargs["input"], [prefix + b"\n", prefix + self.api.encode() + b"\n"])
-                self.assertTrue(self.statuses, "Unexpected private setup or credential retry")
                 self.events.append("check" if kwargs["input"] == prefix + b"\n" else "key")
                 return subprocess.CompletedProcess(command, self.statuses.pop(0))
             return real_run(command, *args, **kwargs)
-
-        def ask(name):
-            self.assertEqual(name, "TOGETHER_API_KEY")
-            self.events.append("ask")
-            return self.api
 
         context = ExitStack()
         self.addCleanup(context.close)
         context.enter_context(patch.dict(os.environ, PATH=str(self.parent) + os.pathsep + os.environ["PATH"]))
         context.enter_context(patch.object(sys, "platform", "darwin"))
         context.enter_context(patch.object(netboot.postboot.mac_prompt, "launch", side_effect=self.fail))
-        context.enter_context(patch.object(netboot.netboot_credentials, "ask", new=ask))
         context.enter_context(patch.object(subprocess, "run", new=invoke))
         self.cli("resume", "--step", "verify-guest", "--ip", ip, "--ssh-pin", pin)
         return facts
@@ -1208,6 +1207,23 @@ class Cli(RunFixture):
         self.assertEqual(self.events, ["check", "check", "check", "ask", "key"])
         self.assertIn("setup-verified", output)
         self.assertNotIn(self.api, output + (self.run / "ledger.json").read_text())
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_private_together_never_sends_cross_service_admin_or_empty_credentials(self):
+        self.provider_fixture()
+        for invalid in ("tskey-auth-bad", "tskey-client-example", "tgo_v1_example", "tgp_v1_", "tgp_v1_.-=", "="):
+            with self.subTest(source="environment", invalid=invalid):
+                os.environ["TOGETHER_API_KEY"] = invalid
+                with self.assertRaisesRegex(SystemExit, "Invalid TOGETHER_API_KEY"):
+                    self.cli("resume", "--step", "together", "--ask-key")
+                self.assertFalse(self.events)
+            with self.subTest(source="dialog", invalid=invalid):
+                self.dialog_answer = invalid
+                self.statuses = [78]
+                with self.assertRaisesRegex(SystemExit, "Invalid TOGETHER_API_KEY"):
+                    self.cli("resume", "--step", "together", "--ask-key")
+                self.assertEqual(self.events, ["check", "ask"])
+            self.events.clear()
 
     @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
     def test_private_together_skips_provided_saved_and_completed_keys_without_retry(self):
