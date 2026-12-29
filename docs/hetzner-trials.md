@@ -134,7 +134,7 @@ Deletion removed the server, both auto-delete primary IPs and the empty labeled 
 
 ## Terraform network boot
 
-**Status, December 28, 2026.** Network boot is opt-in. Optical Trial 8 passed A1–A5. The current network-boot release still needs its own fresh Hetzner installation, Desktop acceptance and verified teardown. [Base acceptance criteria](acceptance.md#base--goose-desktop-on-my-mac)
+**Status, December 29, 2026.** Network boot is opt-in. Optical Trial 8 passed A1–A5. The first live qualification of the pinned network-boot runtime stopped before disk approval. Terraform teardown passed. The encrypted installation and Desktop acceptance on Hetzner remain unverified for this runtime. [Base acceptance criteria](acceptance.md#base--goose-desktop-on-my-mac)
 
 The earlier Helsinki experiment installed encrypted Ubuntu on a CPX42, booted with one unlock and removed both experimental servers. It used a fixed disk path and disposable credentials in user data. The current installer generates credentials in the guest and requires recovery and disk confirmation before writing. [Network-boot experiment](superpowers/specs/2026-12-24-terraform-netboot.md#what-the-trial-established)
 
@@ -155,8 +155,12 @@ With the successful installation powered off, both recovery copies decrypted. Th
 
 ### Hetzner qualification
 
-The saved plan for `qual-73ec05a5ef47` used the real, empty `brain-test` project. It requests one Helsinki CPX42 (8 vCPUs, 16 GB RAM, 320 GB disk), one inbound-deny firewall and one disposable SSH key. The quoted gross server and IPv4 price combined was USD 0.1124 per started hour or USD 70.09 per month. The plan is unapplied. This qualification has created zero Hetzner servers and sent zero billed model requests.
+On December 29, 2026, the owner approved plan `4effffe0431e` for `qual-73ec05a5ef47` in the empty `brain-test` project. Terraform created one Helsinki CPX42 (server `183651347`, 8 vCPUs, 16 GB RAM, 320 GB disk), one deny-inbound firewall and one disposable SSH key. A second plan reported all three resources unchanged. During bootstrap, public TCP connections to ports 22 and 3284 timed out on both IPv4 and IPv6. Outbound HTTPS control connections from the same Mac succeeded over both address families.
 
-Before promotion, verify blocked public IPv4 and IPv6 access to ports 22 and 3284 during bootstrap and after installation. Complete A1–A5, including the separately approved model requests, and confirm that a second Terraform plan has no changes. Destroy the trial through its original state, reconcile both primary IPs, firewall and SSH key against the original inventory, and verify removal of the trial Tailscale device and local Desktop pairing.
+Ubuntu started through network boot. Subiquity stopped in the installer's `prepare` step with `Unrecognized Debian bootstrap partitions.` A read-only diagnostic on the live installer found one disk with a valid serial. Partition 1 contained ext4 and had GPT type `0fc63daf-8483-4772-8e79-3d69d8477de4` (Linux filesystem data). The installer expected `4f68bce3-e8cd-4db1-96e7-fbcaf984b709` (Linux x86-64 root). It stopped before offering recovery or accepting erasure. The trial reached neither Tailscale enrollment nor Desktop pairing and sent no model requests.
+
+Destroy used the original Terraform state. By 21:03 UTC, the server, firewall, SSH key and both primary IPs were gone. All nine inventoried resource categories matched the empty starting inventory. The Mac cleanup timer and the trial's local disposable keys were removed. The trial fit in one started hour at the quoted USD 0.1124 including IPv4. This is an estimate from the quote.
+
+Before another purchase, add the observed root-partition variant to the storage tests and verify that a different disk or partition layout still stops before erasure. Promotion requires a fresh successful installation, public-port checks against the installed OS, A1–A5 with the separately approved model requests, and verified teardown.
 
 The owner must also accept when firewall verification occurs. Terraform includes the firewall in the create request. Debian starts immediately, and the skill checks the applied firewall before disk confirmation. The optical route supports inspection before first power-on. A separately installed skill needs its signed runtime commit reachable from a durable ref in the official repository. Until publication, use the documented clean local checkout. [Runtime selection and recovery](../skills/setup-hetzner-brain/references/netboot.md#start-with-the-original-run)
