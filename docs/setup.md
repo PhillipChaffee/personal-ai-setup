@@ -2,11 +2,15 @@
 
 On your Mac, install [Tailscale](https://tailscale.com/download/mac) and [Goose Desktop 1.50.1](https://github.com/aaif-goose/goose/releases/tag/v1.50.1). Choose `Goose.zip` for Apple silicon or `Goose_intel_mac.zip` for Intel. The server runs Goose 1.51.0.
 
-For a fresh x86-64 Hetzner server, start with the [setup skill](../skills/setup-hetzner-brain/SKILL.md). Open Desktop once, then quit it. The skill can [pair an empty external backend automatically](../skills/setup-hetzner-brain/SKILL.md#pair-and-verify) on Desktop 1.50.1. Keep an existing pairing. For other versions use [manual pairing](../skills/setup-hetzner-brain/references/console.md#manual-pairing).
+**Already started?** Resume the original installation method. For [Terraform recovery](../skills/setup-hetzner-brain/references/netboot.md#start-with-the-original-run), keep the original private run directory, ledger, pinned runtime, Terraform state and both encrypted recovery copies. For an [optical install](../skills/setup-hetzner-brain/references/autoinstall.md#resume-after-an-interruption), use the recorded server. On an installed brain, skip installation and follow [reboot recovery](security.md#after-a-reboot) or [optional coding](coding-agents.md).
 
-If the brain is already installed, skip installation. Go to [recovery](security.md#after-a-reboot) or [optional coding](coding-agents.md). The numbered steps below cover a fresh manual install.
+For a fresh server, start with the [setup skill](../skills/setup-hetzner-brain/SKILL.md). **Terraform network boot is the default for a fresh Helsinki CPX42** with the [owner's Mac prerequisites](../skills/setup-hetzner-brain/references/netboot.md#fresh-purchase). Follow the [network-boot guide](../skills/setup-hetzner-brain/references/netboot.md) from the first plan through Desktop verification. See the [live qualification](hetzner-trials.md#terraform-network-boot).
 
-The powered-off optical install is the default. For an explicitly selected fresh CPX42 in Helsinki, the experimental [Terraform network-boot guide](../skills/setup-hetzner-brain/references/netboot.md) covers installation, recovery and private Desktop pairing. For an interrupted Terraform run, start there with your original private run directory. Keep its Terraform state and both encrypted recovery copies. See the [network-boot qualification record](hetzner-trials.md#terraform-network-boot) before choosing this route.
+Before approving the purchase, check the quote and firewall timing. Terraform includes the deny-inbound firewall when creating the server. Debian starts immediately. The skill checks the applied firewall after boot and before you separately approve erasing the identified disk. Choose the [powered-off optical install](../skills/setup-hetzner-brain/SKILL.md#before-spending-on-an-optical-install) for inspection before first power-on, other supported x86 shapes or locations, or a Linux runner.
+
+Open Desktop once, then quit it. The skill can pair an empty external backend automatically on Desktop 1.50.1. Keep an existing pairing. For other versions use [manual pairing](../skills/setup-hetzner-brain/references/console.md#manual-pairing). Give separate, bounded approval for paid model tests. Before personal use, [restore a separate encrypted backup](security.md#backups-and-updates).
+
+The numbered steps below cover a **fresh manual install** only.
 
 ## 1. Prepare your Mac
 

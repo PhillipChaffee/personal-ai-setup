@@ -2,11 +2,11 @@
 
 The **base** is complete when A1–A5 pass. Coding is a separate opt-in. Run B1–B5 for both OpenCode and Pi only when that option is selected.
 
-Use synthetic prompts and a disposable GitHub repo. Record the commit, client and service versions, test results and PR links. Keep credentials out of the record. Live model tests incur usage charges.
+Use synthetic prompts and a disposable GitHub repo. Record the commit, client and service versions, test results and PR links. Keep credentials out of the record. Live model tests require separate, bounded billing approval. One Desktop message can trigger several requests. Skip sends if the limit cannot be enforced.
 
 ## Base · Goose Desktop on my Mac
 
-The checked results below apply to the optical install in Trial 8. A fresh Terraform network-boot installation must pass the same A1–A5 tests on Hetzner. See the [network-boot qualification record](hetzner-trials.md#terraform-network-boot).
+Both [optical Trial 8](hetzner-trials.md#trial-8) and the [Terraform installation on a Helsinki CPX42](hetzner-trials.md#successful-hetzner-run) passed A1–A5. For new installations there, [network boot is the default](setup.md) when the owner's Mac meets the prerequisites. Keep the original method on resume.
 
 - [x] **A1 · Start clean.** Install on a fresh encrypted brain. Connect Desktop over Tailscale with the printed certificate fingerprint. No coding agent, local model key or GitHub account is required.
 - [x] **A2 · Prove the remote session.** Send “Our test project is Maple 47. Reply with its name.” Confirm a real answer and find the chat in the brain's session history. A successful health check alone is insufficient.
@@ -14,7 +14,7 @@ The checked results below apply to the optical install in Trial 8. A fresh Terra
 - [x] **A4 · Reject unauthorized access.** A wrong pairing key, mismatched fingerprint and disconnected Tailscale each fail visibly. No silent local fallback. Public access to SSH and Goose is blocked.
 - [x] **A5 · Maintain.** Rerun base setup, reboot, unlock once in the web console and repeat A3. The same pairing still works. There is no prompt to erase a disk. No coding service is installed by the base.
 
-[Trial 8 evidence](hetzner-trials.md#trial-8) covers A1–A5 with automatic pairing. The owner reported warnings on Desktop 1.50.1 for a wrong key, a changed fingerprint and a disconnected server. Verification stopped in each case. The disconnect was on the brain, leaving the Mac's other Tailscale connections intact. The external backend stayed enabled. Choose **Quit** on warnings. The default retry can switch to local mode. Run verification after reopening Desktop and before sending.
+In Trial 8 the owner reported warnings on Desktop 1.50.1 for a wrong key, a changed fingerprint and a disconnected server. Verification stopped in each case. The disconnect was on the brain, leaving the Mac's other Tailscale connections intact. The external backend stayed enabled. Choose **Quit** on warnings. The default retry can switch to local mode. Run verification after reopening Desktop and before sending.
 
 ## Optional · Remote coding
 

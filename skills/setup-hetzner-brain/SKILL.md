@@ -1,6 +1,6 @@
 ---
 name: setup-hetzner-brain
-description: Use when someone wants a private Goose brain on Hetzner Cloud from a Mac or Linux host, needs to resume a Terraform network boot or encrypted optical install, sees a pending recovery receipt, or cannot reconnect Goose Desktop over Tailscale.
+description: Use when someone wants a private Goose brain on Hetzner Cloud from a Mac or Linux host, needs to resume a Terraform network boot or encrypted optical install, sees a pending recovery receipt or Tailscale sign-in error (403), or cannot reconnect Goose Desktop over Tailscale.
 ---
 
 # Set up a Hetzner brain
@@ -9,13 +9,18 @@ Use the owner's authorized Mac or trusted Linux host. Keep the brain private beh
 
 Work from this skill directory. Guide one private action at a time. Never ask for credentials, sign-in URLs, console screenshots or raw logs in chat. Disable tracing and console recording.
 
-## Choose the original installation method
+## Choose the installation method
 
 For an interrupted run, find the original private run directory and provisioning method first. A server visible in Hetzner can belong to another run. If the ledger or Terraform state is missing, recover the owner's private records and reconcile ownership before any write.
 
-- **Terraform netboot or a pending recovery QR receipt.** Use [Terraform netboot and recovery](references/netboot.md), including for a separately installed skill. Start with the pinned launcher and `status` on the original run. A closed approval window leaves the receipt outcome unresolved. Keep both encrypted copies.
-- **Optical install.** Continue below using the recorded `brain-install` label and IDs. Keep the [Linux/manual console route](references/console.md) available.
-- **Fresh server.** The powered-off optical route below is the default. The owner can explicitly select the [experimental Terraform route](references/netboot.md) for a fresh CPX42 in Helsinki. Its Debian guest starts during creation. Live Desktop qualification and teardown are release gates.
+| Situation | Where to start |
+| --- | --- |
+| Existing Terraform run or pending recovery receipt | Follow [Start with the original run](references/netboot.md). Use its recorded runtime and `status`. Preserve state and both encrypted copies. A closed approval window leaves the receipt unresolved. |
+| Existing optical or manual install | Resume with the recorded `brain-install` label and IDs below or follow the [original manual path](references/console.md). |
+| Fresh CPX42 in Helsinki (`hel1`) with the owner's Mac and the [Fresh purchase prerequisites](references/netboot.md) | **Default to [Terraform network boot](references/netboot.md).** Start with `plan`. Stay in that guide through Desktop verification. |
+| Inspection before first power-on, another supported x86 shape or location, or a Linux runner | Use the powered-off optical route below or the [manual console route](references/console.md). |
+
+**Explain firewall timing before purchase.** Terraform includes the deny-inbound firewall in the create request. Debian starts immediately. The skill verifies the applied firewall after boot and before disk confirmation. Get the owner's approval for the quoted purchase and separate approval to erase the identified disk. Paid model tests need their own bounded approval.
 
 ## Before spending on an optical install
 
@@ -90,6 +95,7 @@ Report server ID, private URL, verified fingerprints, encryption and swap, ISO r
 | Stop when | Action |
 | --- | --- |
 | A purchase times out | Reconcile the ledger and project before another write. |
+| Terraform enrollment returns 403 or opens the wrong account | Check the tailnet in [First enrollment and HTTP 403](references/netboot.md). |
 | The installer ignores metadata | Use the guarded loader. Keep public SSH closed. |
 | A key scan or health check succeeds | Match independent fingerprints and verify Desktop. |
 | Someone proposes a tunnel or a quick test send | Use the private listener directly. Verify without inference first. |

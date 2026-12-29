@@ -134,13 +134,13 @@ Deletion removed the server, both auto-delete primary IPs and the empty labeled 
 
 ## Terraform network boot
 
-**Status, December 29, 2026.** Network boot is opt-in. Optical Trial 8 passed A1–A5. The first live qualification of the pinned network-boot runtime stopped before disk approval. Terraform teardown passed. The encrypted installation and Desktop acceptance on Hetzner remain unverified for this runtime. [Base acceptance criteria](acceptance.md#base--goose-desktop-on-my-mac)
+**December 29, 2026.** The [second run](#successful-hetzner-run) passed [A1–A5](acceptance.md#base--goose-desktop-on-my-mac) and teardown. The owner accepted the firewall timing. Terraform network boot is now the default for a fresh Helsinki CPX42 with the [owner's Mac prerequisites](../skills/setup-hetzner-brain/references/netboot.md#fresh-purchase). Terraform includes the firewall in the create request. Debian starts immediately and the skill verifies the applied firewall before disk confirmation. Keep optical for inspection before first power-on, other supported x86 shapes or locations, and Linux/manual provisioning. Existing runs keep their original method and ledger.
 
 The earlier Helsinki experiment installed encrypted Ubuntu on a CPX42, booted with one unlock and removed both experimental servers. It used a fixed disk path and disposable credentials in user data. The current installer generates credentials in the guest and requires recovery and disk confirmation before writing. [Network-boot experiment](superpowers/specs/2026-12-24-terraform-netboot.md#what-the-trial-established)
 
 ### Offline qualification
 
-All six media tests and all five storage scenarios passed on x86 QEMU. The packaged skill at `01346a7` pins runtime `c8df6c8`. At `eab06c0`, all 171 tests passed on Ubuntu. On macOS, 170 passed and the Linux-only test was skipped.
+Before the live trials, all six media tests and all five storage scenarios passed on x86 QEMU. The packaged skill at `01346a7` pinned runtime `c8df6c8`. At `eab06c0`, all 171 tests passed on Ubuntu. On macOS, 170 passed and the Linux-only test was skipped.
 
 | Check | Observed result |
 | --- | --- |
@@ -155,12 +155,35 @@ With the successful installation powered off, both recovery copies decrypted. Th
 
 ### Hetzner qualification
 
-On December 29, 2026, the owner approved plan `4effffe0431e` for `qual-73ec05a5ef47` in the empty `brain-test` project. Terraform created one Helsinki CPX42 (server `183651347`, 8 vCPUs, 16 GB RAM, 320 GB disk), one deny-inbound firewall and one disposable SSH key. A second plan reported all three resources unchanged. During bootstrap, public TCP connections to ports 22 and 3284 timed out on both IPv4 and IPv6. Outbound HTTPS control connections from the same Mac succeeded over both address families.
+On December 29, 2026, the owner approved plan `4effffe0431e` on runtime `c8df6c8` for `qual-73ec05a5ef47` in the empty `brain-test` project. Terraform created one Helsinki CPX42 (server `183651347`, 8 vCPUs, 16 GB RAM, 320 GB disk), one deny-inbound firewall and one disposable SSH key. A second plan reported all three resources unchanged. During bootstrap, public TCP connections to ports 22 and 3284 timed out on both IPv4 and IPv6. Outbound HTTPS control connections from the same Mac succeeded over both address families.
 
 Ubuntu started through network boot. Subiquity stopped in the installer's `prepare` step with `Unrecognized Debian bootstrap partitions.` A read-only diagnostic on the live installer found one disk with a valid serial. Partition 1 contained ext4 and had GPT type `0fc63daf-8483-4772-8e79-3d69d8477de4` (Linux filesystem data). The installer expected `4f68bce3-e8cd-4db1-96e7-fbcaf984b709` (Linux x86-64 root). It stopped before offering recovery or accepting erasure. The trial reached neither Tailscale enrollment nor Desktop pairing and sent no model requests.
 
 Destroy used the original Terraform state. By 21:03 UTC, the server, firewall, SSH key and both primary IPs were gone. All nine inventoried resource categories matched the empty starting inventory. The Mac cleanup timer and the trial's local disposable keys were removed. The trial fit in one started hour at the quoted USD 0.1124 including IPv4. This is an estimate from the quote.
 
-Before another purchase, add the observed root-partition variant to the storage tests and verify that a different disk or partition layout still stops before erasure. Promotion requires a fresh successful installation, public-port checks against the installed OS, A1–A5 with the separately approved model requests, and verified teardown.
+The corrected installer accepts the observed Linux data type for the ext4 root in slot 1. Exactly one additional layout passed across 15,625 tested combinations. The source UUID, BIOS and EFI slots, single disk and recovery checks still apply. The copied skill at `29f62d6` selected runtime `5fb87298515d2e171b8dd154146656c4d92a07c8` for a new run. A test ledger pinned to `c8df6c8` kept the older behavior on resume.
 
-The owner must also accept when firewall verification occurs. Terraform includes the firewall in the create request. Debian starts immediately, and the skill checks the applied firewall before disk confirmation. The optical route supports inspection before first power-on. A separately installed skill needs its signed runtime commit reachable from a durable ref in the official repository. Until publication, use the documented clean local checkout. [Runtime selection and recovery](../skills/setup-hetzner-brain/references/netboot.md#start-with-the-original-run)
+### Successful Hetzner run
+
+On December 29 the owner authorized one disposable server at a time. Run `qual-e8d7d1cc5eca` used the corrected pin and saved plan `9b3b50eb6a49`. All nine inventory categories were empty before purchase. At 21:34:14 UTC Terraform created Helsinki CPX42 `183657950` with 8 vCPUs, 16 GB RAM, a 320 GB disk and 31,579 bytes of public user data. The quote including IPv4 was USD 0.1124 per started hour or USD 70.09 monthly. The trial fit in one started hour, excluding model charges.
+
+The skill verified one applied empty firewall and zero attached volumes. Both encrypted recovery files decrypted and matched disk serial `138736128` and size 327,684,194,304 bytes before erase confirmation and acknowledgment. A private test terminal exercised the production prompt under the owner's disposable-disk authorization. Ubuntu powered off by 21:43:43 UTC. The test console supplied the recovered synthetic passphrase only at the identified LUKS prompt. Manual entry of disk secrets was untested.
+
+The first Tailscale sign-in showed HTTP 403 and `NeedsMachineAuth`. Comparing the server and Mac revealed different tailnets. The operator stopped first boot, logged out only the new server and requested a fresh QR. The owner approved the new request in the Mac browser. The operator resumed first boot interactively and verified the console address and Ed25519 fingerprint against one Mac peer. The owner entered the Together key privately and needed the administrator password shown again for pairing.
+
+| Check | Live result |
+| --- | --- |
+| A1 · Installation | Ubuntu 24.04 x86-64 matched the run, metadata, DMI and disk. Root used LVM over LUKS on that disk and the swap file was on encrypted storage. Credentials were root-only. Private SSH, TLS and authenticated ACP passed. Goose Desktop 1.50.1 paired with Goose 1.51.0 over Tailscale 1.104.1 on the Mac and 1.106.6 on the server. |
+| A2–A3 · Remote chat | With separate billing approval, the owner confirmed the synthetic answer and recall after restarting Desktop. The server showed one populated session with the prompts and replies in order. Across all three checks, 6 of 15 records named Together and GLM-5.3-Flash. Billed request count is unknown. No direct provider probe ran. |
+| A4 · Rejection | The owner saw warnings for a wrong pairing key, changed certificate fingerprint and offline server. Public TCP 22 and 3284 were blocked on both IPv4 and IPv6 during bootstrap, after setup and after reboot. Connectivity controls passed. |
+| A5 · Maintenance | Base setup ran again. Shutdown, power-on and one recovered unlock produced a new boot ID. The same pairing worked and the owner confirmed recall again. No coding service was installed. The final Terraform plan showed all three resources unchanged. |
+
+Both scans of 21 artifacts found none of the synthetic credentials. Restoring a separate encrypted backup remains [open before personal use](acceptance.md#before-personal-use). The two matching recovery files tested password recovery only.
+
+### Terraform teardown
+
+Destroy used the run's original state. By 22:14:42 UTC all nine categories again matched the empty inventory, including volumes, snapshots and backups. Terraform state contained no resources. Server `183657950`, firewall `12529082`, SSH key `134514885` and primary IPs `174393194` and `174393195` were gone. The original blank Desktop profile was restored with other settings intact. The dedicated agent, disposable identities and both trial recovery files were removed.
+
+The owner confirmed removal after being asked about both registrations. The Mac found no match for the trial peer's ID or IP and zero `ai-brain` peers. The other account's device list was not independently inspected.
+
+For a separately installed skill, keep the signed runtime commit reachable from a durable official ref. Until available, use a [clean local checkout containing the pin](../skills/setup-hetzner-brain/references/netboot.md#run-the-pinned-launcher).
