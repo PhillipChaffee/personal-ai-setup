@@ -216,6 +216,28 @@ class StorageTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(SystemExit):
                 guest.bootstrap_disk(devices, self.uuid)
 
+    def test_hetzner_linux_data_guid_is_allowed_only_for_the_debian_ext4_root(self):
+        from unittest.mock import patch
+        root, bios, efi = self.disk["children"]
+        linux_data = "0fc63daf-8483-4772-8e79-3d69d8477de4"
+        root["parttype"] = linux_data
+        self.assertEqual(self.guest.bootstrap_disk([self.disk], self.uuid), self.disk)
+        for part, change in (
+            (root, dict(partn=2)),
+            (root, dict(fstype="xfs")),
+            (root, dict(uuid="another-fs")),
+            (bios, dict(parttype=linux_data)),
+            (efi, dict(parttype=linux_data)),
+            (bios, dict(parttype=linux_data, fstype="ext4")),
+            (efi, dict(parttype=linux_data, fstype="ext4")),
+            (efi, dict(fstype="ext4")),
+        ):
+            with self.subTest(slot=part["partn"], change=change), patch.dict(part, change):
+                with self.assertRaisesRegex(SystemExit, "Unrecognized Debian bootstrap partitions"):
+                    self.guest.bootstrap_disk([self.disk], self.uuid)
+        with self.assertRaisesRegex(SystemExit, "Expected exactly one system disk"):
+            self.guest.bootstrap_disk([self.disk, dict(type="disk")], self.uuid)
+
     def test_final_storage_binds_both_selectors_and_prompts_for_cryptroot(self):
         for efi in (True, False):
             with self.subTest(efi=efi):

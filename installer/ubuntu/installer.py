@@ -190,12 +190,13 @@ def layout_marker(disk: str) -> str:
                        table["id"].lower(), table["sectorsize"], sorted(partitions)], separators=(",", ":"))
 
 
-# Partition numbers, GPT type GUIDs and filesystem signatures in Debian's
-# pinned amd64 genericcloud image. Unknown provider layouts require inspection.
-DEBIAN = {
-    1: ("4f68bce3-e8cd-4db1-96e7-fbcaf984b709", "ext4"),
-    14: ("21686148-6449-6e6f-744e-656564454649", None),
-    15: ("c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "vfat"),
+# Debian amd64 genericcloud uses the x86-64 root GUID. Hetzner debian-13
+# uses Linux filesystem data for the same ext4 root slot.
+DEBIAN: dict[int, set[tuple[str, str | None]]] = {
+    1: {("4f68bce3-e8cd-4db1-96e7-fbcaf984b709", "ext4"),
+        ("0fc63daf-8483-4772-8e79-3d69d8477de4", "ext4")},
+    14: {("21686148-6449-6e6f-744e-656564454649", None)},
+    15: {("c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "vfat")},
 }
 
 
@@ -210,7 +211,7 @@ def bootstrap_disk(devices: list[dict[str, Any]], source_uuid: str) -> dict[str,
     require(disk["pttype"] == "gpt" and not disk["fstype"] and len(parts) == len(DEBIAN) and
             {part["partn"] for part in parts} == DEBIAN.keys() and
             all(part["type"] == "part" and not part.get("children") and
-                (part["parttype"], part["fstype"]) == DEBIAN[part["partn"]] and
+                (part["parttype"], part["fstype"]) in DEBIAN[part["partn"]] and
                 (part["partn"] != 1 or part["uuid"] == source_uuid) for part in parts),
             "Unrecognized Debian bootstrap partitions.")
     return disk
