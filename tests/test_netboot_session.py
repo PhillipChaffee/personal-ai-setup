@@ -52,8 +52,12 @@ class Session(unittest.TestCase):
         guard()
         self.completed.append(ids)
 
-    @unittest.skipUnless(shutil.which("terraform"), "Terraform 1.16.2 required")
-    def test_real_apply_holds_writer_lock_until_callback_and_releases_before_destroy(self):
+    def terraform(self, *args):
+        cmd = ["terraform", f"-chdir={self.workspace}", *args]
+        return subprocess.run(cmd, env=self.env, stdin=subprocess.DEVNULL, check=True,
+                              capture_output=True, timeout=15, umask=0o077).stdout
+
+    def apply_with_local_provider(self, finish):
         module = (ROOT / "terraform/hetzner/main.tf").read_text()
         provisioner = module.split('resource "terraform_data" "desktop"')[1].split(
             'provisioner "local-exec"', 1)[1].split("\n}", 1)[0]
@@ -68,14 +72,8 @@ resource "terraform_data" "desktop" {{
 }}
 '''
         (self.workspace / "main.tf").write_text(hcl)
-        tf = ["terraform", f"-chdir={self.workspace}"]
-
-        def invoke(*args):
-            subprocess.run([*tf, *args], env=self.env, stdin=subprocess.DEVNULL, check=True,
-                           capture_output=True, timeout=15, umask=0o077)
-
-        invoke("init", "-backend=false")
-        invoke("plan", "-out=review.tfplan")
+        self.terraform("init", "-backend=false")
+        self.terraform("plan", "-out=review.tfplan")
 
         def builtins(resources, ids):
             self.assertEqual(len(resources), 1)
@@ -84,14 +82,48 @@ resource "terraform_data" "desktop" {{
                              {"ids": IDS, "run_id": "trial"})
 
         with patch.object(netboot_session, "_verify_resources", builtins):
-            netboot_session.apply([*tf, "apply", "-json", "review.tfplan"], self.env,
-                                  self.run_dir, "trial", self.record, self.finish)
+            cmd = ["terraform", f"-chdir={self.workspace}", "apply", "-json", "review.tfplan"]
+            netboot_session.apply(cmd, self.env, self.run_dir, "trial", self.record, finish)
+
+    @unittest.skipUnless(shutil.which("terraform"), "Terraform 1.16.2 required")
+    def test_real_apply_holds_writer_lock_until_callback_and_releases_before_destroy(self):
+        self.apply_with_local_provider(self.finish)
         self.assertEqual(self.completed, [IDS])
         self.assertEqual(self.events[-1][1], 0)
         self.assertTrue(self.events[-1][0].startswith(self.events[0][0]))
         self.assertIn(b'"provision_complete"', self.events[-1][0])
-        invoke("plan", "-detailed-exitcode")
-        invoke("destroy", "-auto-approve")
+        self.terraform("plan", "-detailed-exitcode")
+        self.terraform("destroy", "-auto-approve")
+        self.assertEqual(json.loads((self.workspace / "terraform.tfstate").read_bytes())["resources"], [])
+
+    @unittest.skipUnless(shutil.which("terraform"), "Terraform 1.16.2 required")
+    def test_failed_callback_taints_only_the_local_record_and_allows_reviewed_destroy(self):
+        def disconnect(ids, guard):
+            self.finish(ids, guard)
+            raise SystemExit("Lost receipt acknowledgment")
+
+        with self.assertRaisesRegex(SystemExit, "Lost receipt acknowledgment"):
+            self.apply_with_local_provider(disconnect)
+
+        self.assertEqual(self.completed, [IDS])
+        self.assertEqual(self.events[-1][1], 1)
+        self.assertFalse((self.workspace / ".terraform.tfstate.lock.info").exists())
+        state = json.loads((self.workspace / "terraform.tfstate").read_bytes())
+        instances = {r["name"]: r["instances"][0] for r in state["resources"]}
+        self.assertEqual(instances["desktop"]["status"], "tainted")
+        self.assertNotIn("status", instances["source"])
+
+        self.terraform("plan", "-out=retry.tfplan")
+        retry = json.loads(self.terraform("show", "-json", "retry.tfplan"))
+        actions = {r["address"]: r["change"]["actions"] for r in retry["resource_changes"]}
+        self.assertEqual(actions, {"terraform_data.source": ["no-op"], "terraform_data.desktop[0]": ["delete", "create"]})
+
+        self.terraform("plan", "-destroy", "-out=destroy.tfplan")
+        retire = json.loads(self.terraform("show", "-json", "destroy.tfplan"))
+        self.assertEqual({r["address"]: r["change"]["actions"] for r in retire["resource_changes"]},
+                         {addr: ["delete"] for addr in actions})
+        events = self.terraform("apply", "-json", "destroy.tfplan")
+        self.assertNotIn(b'"provision_start"', events)
         self.assertEqual(json.loads((self.workspace / "terraform.tfstate").read_bytes())["resources"], [])
 
     def simulate(self, *, callback=None, marker="terraform_data.desktop[0]", request=None,
