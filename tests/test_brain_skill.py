@@ -477,7 +477,7 @@ class Discovery(SkillTest):
         self.assertEqual(fields["name"], copy.name)
         self.assertTrue(1 <= len(fields["description"]) <= 1024)
         for ref in re.findall(r"\]\((?!https:)([^)]+)\)", guide):
-            self.assertTrue((copy / ref).is_file(), ref)
+            self.assertTrue((copy / ref.partition("#")[0]).is_file(), ref)
         code, out = self.run_cli(sys.executable, copy / "scripts/hetzner.py", "--help")
         self.assertEqual(code, 0, out)
 

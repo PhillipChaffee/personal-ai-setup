@@ -11,6 +11,16 @@ The skill can prepare the Mac, initialize Terraform, render public inputs and pr
 - Treat a verified connection and a paid model reply as separate outcomes. Never send a message as a side effect of apply.
 - Keep plan, status, recovery and destruction available. They do not count as extra setup steps after a healthy fresh apply. A no-op plan describes infrastructure. It cannot establish a fresh Desktop connection.
 
+## Running Terraform yourself
+
+The [Hetzner module](../terraform/hetzner/main.tf) also works as a standalone Terraform root. Leave `setup_desktop` at its default of `false` for infrastructure only. Use a **separate** private workspace and state outside Git. Never run raw apply, import or destroy in a skill-managed run.
+
+1. Copy `main.tf`, `outputs.tf` and `.terraform.lock.hcl` to the empty workspace. Use Terraform 1.16.2 with the dedicated project's `HCLOUD_TOKEN` in the environment. Use private permissions for the plan, state and backup.
+2. In `terraform.tfvars.json`, set a unique `run_id`, `server_type` to `cpx42`, `location` to `hel1`, a new `owner_ssh_public_key` without a comment and the intended **public** `user_data`. Debian starts immediately. The supplied cloud-init configuration determines what it runs. Keep every private key, password and service credential out of these inputs.
+3. Check the project inventory and price independently. In that workspace run `terraform init -lockfile=readonly` and `terraform plan`. Review exactly one firewall, SSH key and server. For an authorized purchase, run `terraform apply` and confirm its displayed plan. Retain that workspace for future plans and separately authorized destruction.
+
+Direct Terraform manages infrastructure only. The skill's [one-apply route](../skills/setup-hetzner-brain/references/netboot.md#one-apply-through-desktop) also supervises installation, handles private approvals and verifies Desktop. Its launch command runs one saved-plan apply with a local completion check. Terraform owns the three cloud resources. The local check waits for the Mac. Its public state contains the run and resource IDs. A failed check leaves the VM available for recovery.
+
 ## Reference installation
 
 Compare against [the reviewed implementation](https://github.com/PhillipChaffee/personal-ai-setup/tree/e5fc0abff15494bfc3753feae399328b9d4b8ad6) and its signed runtime `b2a5626`. Keep [ADR 0002](adr/0002-encrypted-brain-and-optional-coding.md), the [installation and recovery guide](../skills/setup-hetzner-brain/references/netboot.md) and [base acceptance tests](acceptance.md) in force.
