@@ -80,8 +80,8 @@ brain apply "$RUN" --approve "$PURCHASE_CODE" --backup "$BACKUP" --unlock-once
 
 The launcher applies the saved plan once. Terraform holds the state lock while the Mac checks the cloud IDs and firewall, monitors installation and verifies the server. Leave it running. Never run a second command against this directory during apply.
 
-1. **Check the displayed disk.** The owner compares project, run, server ID, serial, bytes and full offer hash. Press Return once to approve erasing this exact disk. To decline, type `cancel` and press Return. Never type or inject the confirmation for the owner. Cancellation can leave a billable server.
-2. **Wait for the server.** The launcher checks two independent encrypted copies and the unchanged live offer before submitting the receipt. It verifies shutdown, powers on the same server, unlocks this boot once, enrolls Tailscale, verifies the guest and configures Together. All remote keystrokes use the Hetzner console protocol.
+1. **Check the displayed disk.** The owner compares project, run, server ID, serial, bytes and full offer hash. Wait for `Press Return to ERASE` and press Return once to approve this disk. `Ignored early Return` means a blank line arrived too soon. To decline, type `cancel` and press Return. Finish any partial cancellation. Never inject input for the owner. Cancellation can leave a billable server.
+2. **Wait for the server.** `Disk confirmation received` acknowledges the owner’s choice. Do not press Return again. The launcher checks two independent encrypted copies and the unchanged live offer before submitting the receipt. It verifies shutdown, powers on the same server, unlocks this boot once, enrolls Tailscale, verifies the guest and configures Together. All remote keystrokes use the Hetzner console protocol.
 3. **Stop at a successful exit with `setup-verified`.** Report the private URL and what was tested. No local application, pairing or paid test runs. A saved record or no-op plan cannot prove a fresh connection. For later use see [server verification and reboot](#server-verification-and-reboot).
 
 **If apply stops**, keep the run, both copies and all receipts. After it exits use `brain status "$RUN"` and [recover the recorded stage](#start-with-the-original-run). A failed local step can leave the server running. Never repeat the purchase, disk receipt, unlock or enrollment to clear a Terraform error. A changed or already attempted enrollment prompt requires [independent review](#first-enrollment-and-http-403). Resume the original steps below or use a separately approved [retirement](#retire-a-disposable-trial).
@@ -122,7 +122,7 @@ Wait for `offer`, then read the disk evidence without accepting the offer.
 brain resume "$RUN" --step inspect-disk
 ```
 
-Check `project`, `run_id`, `server_id`, `disk_serial`, `disk_bytes` and `offer_sha256` against the intended purchase. Set `OFFER_SHA256` to the full lowercase digest. It identifies the offer. **The owner runs recovery in their own terminal and presses Return to approve this exact disk.** Never treat an earlier confirmation or a digest as permission.
+Check `project`, `run_id`, `server_id`, `disk_serial`, `disk_bytes` and `offer_sha256` against the intended purchase. Set `OFFER_SHA256` to the full lowercase digest. It identifies the offer. **The owner runs recovery in their own terminal, waits for `Press Return to ERASE` and presses Return once to approve this exact disk.** Never treat an earlier confirmation or a digest as permission.
 
 ```bash
 brain resume "$RUN" --step recover --backup "$BACKUP" --approve-disk "$OFFER_SHA256"
