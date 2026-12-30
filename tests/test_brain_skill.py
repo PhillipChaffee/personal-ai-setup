@@ -349,8 +349,13 @@ class Delivery(SkillTest):
         code, output = self.run_cli(sys.executable, "-IB", launcher, "--checkout", checkout,
                                     "resume", self.dir / "run", "--help")
         self.assertEqual(code, 0, output)
-        for step in ("power-on", "unlock", "verify-guest", "together", "desktop"):
-            self.assertIn(step, output)
+        choices = re.search(r"--step \{([^}]+)\}", output)
+        self.assertIsNotNone(choices, output)
+        for step in ("power-on", "unlock", "verify-guest", "together", "desktop",
+                     "inspect-console", "inspect-disk", "unlock-console"):
+            self.assertIn(step, choices[1].split(","))
+        for option in ("--ask-key", "--backup", "--approve-disk"):
+            self.assertIn(option, output.split())
 
     def test_portable_bundle_contains_only_reviewed_files(self):
         bundle = SKILL / "assets/brain-v1.tar.gz"

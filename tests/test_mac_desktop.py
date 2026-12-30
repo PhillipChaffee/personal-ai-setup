@@ -208,6 +208,8 @@ class Desktop(unittest.TestCase):
         self.peer = dict(Online=True, HostName="ai-brain", TailscaleIPs=[self.ip])
         self.socket = True
         self.scan = 1
+        self.scan_output = ""
+        self.goose_socket = "p20\nn100.72.0.2:65512->100.65.2.3:3284\n"
         self.pgrep = 1
         self.opened = False
         self.connects = True
@@ -227,8 +229,8 @@ class Desktop(unittest.TestCase):
                 self.assertIn("-sTCP:ESTABLISHED", command)
                 self.assertIn("-iTCP@100.65.2.3:3284", command)
                 if self.socket:
-                    return subprocess.CompletedProcess(command, 0, "p20\nn100.72.0.2:65512->100.65.2.3:3284\n", "")
-                return subprocess.CompletedProcess(command, self.scan, "", "")
+                    return subprocess.CompletedProcess(command, 0, self.goose_socket, "")
+                return subprocess.CompletedProcess(command, self.scan, self.scan_output, "")
             if command[0] == "/bin/ps":
                 self.assertIn("20", command)
                 return subprocess.CompletedProcess(command, 0, self.d.APP + "/Contents/MacOS/Goose")
@@ -320,6 +322,31 @@ class Desktop(unittest.TestCase):
             self.d.connect(self.ip, self.pin, verified_pairing=self.verified)
         self.assertFalse(self.opened)
         self.assertEqual(self.profile.read_text(), "{}")
+
+    def test_incomplete_socket_scan_cannot_reopen_or_verify_desktop(self):
+        self.desktop_fixture()
+        self.scan = 0
+        partial = "p22\n"
+        other = "p21\nn100.72.0.2:65513->100.65.2.30:3284\n"
+        for records in ("", partial, "p22\nn\n", "n127.0.0.1:5000\n", partial + other, other + partial,
+                        partial + self.goose_socket, self.goose_socket + partial):
+            with self.subTest(records=records):
+                self.socket = False
+                self.scan_output = records
+                with self.assertRaisesRegex(SystemExit, "Could not check Desktop"):
+                    self.d.connect(self.ip, self.pin, verified_pairing=self.verified)
+                self.assertFalse(self.opened)
+
+    def test_multiple_processes_and_socket_names_allow_the_normal_reopen_check(self):
+        self.desktop_fixture()
+        self.scan = 0
+        other = "p21\nn100.72.0.2:65513->100.65.2.30:3284\nn100.72.0.2:65514->100.65.2.31:3284\n"
+        self.scan_output = other + self.goose_socket
+        self.d.connect(self.ip, self.pin, verified_pairing=self.verified)
+        self.assertFalse(self.opened)
+        self.scan_output = other
+        self.d.connect(self.ip, self.pin, verified_pairing=self.verified)
+        self.assertTrue(self.opened)
 
     def test_open_without_a_live_socket_cannot_pass(self):
         self.desktop_fixture()

@@ -18,6 +18,7 @@ from typing import Any, TypedDict
 import warnings
 
 APP = "/Applications/Goose.app"
+SOCKET_ERROR = "Could not check Desktop connections. Inspect Goose before retrying."
 PROFILE = Path.home() / "Library/Application Support/Goose/settings.json"
 
 
@@ -85,14 +86,22 @@ def capture(*args: str) -> str:
 
 
 def connected(records: str, ip: str, executable: Callable[[str], str]) -> bool:
-    pid = None
+    pid = ""
+    has_name = False
+    matches = []
     for row in records.splitlines():
-        if row.startswith("p") and row[1:].isdigit():
-            pid = row[1:]
-        elif pid and row.startswith("n") and row.endswith(f"->{ip}:3284"):
-            if executable(pid).startswith(APP + "/Contents/"):
-                return True
-    return False
+        if row.startswith("p"):
+            require((not pid or has_name) and row[1:].isdigit(), SOCKET_ERROR)
+            pid, has_name = row[1:], False
+        elif row.startswith("n"):
+            require(pid and row[1:].strip(), SOCKET_ERROR)
+            has_name = True
+            if row.endswith(f"->{ip}:3284"):
+                matches.append(pid)
+        else:
+            require(pid and row.startswith(("c", "f")), SOCKET_ERROR)
+    require(not records or has_name, SOCKET_ERROR)
+    return any(executable(pid).startswith(APP + "/Contents/") for pid in matches)
 
 
 def desktop_socket(ip: str) -> bool:
@@ -100,8 +109,7 @@ def desktop_socket(ip: str) -> bool:
                              "-sTCP:ESTABLISHED", "-Fpn"], capture_output=True, text=True, timeout=8, env=child_env())
     if result.returncode == 1 and not result.stdout and not result.stderr:
         return False
-    require(result.returncode == 0 and result.stdout and not result.stderr,
-            "Could not check Desktop connections. Inspect Goose before retrying.")
+    require(result.returncode == 0 and result.stdout and not result.stderr, SOCKET_ERROR)
     return connected(result.stdout, ip, lambda pid: capture("/bin/ps", "-p", pid, "-o", "comm="))
 
 

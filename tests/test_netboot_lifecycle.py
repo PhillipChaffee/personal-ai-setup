@@ -737,6 +737,17 @@ class Cli(RunFixture):
                 self.assertFalse(any(call.args[0][0] == 3 for call in socket.send.call_args_list))
         self.assertEqual(netboot.recovery.load_ledger(self.run)["unlock_console"], "armed")
 
+    @unittest.skipUnless(UNLOCK_TOOLS, "age tools and Pillow required")
+    def test_unsupported_console_size_stops_before_pixels_or_input(self):
+        self.console_fixture("disk-approved")
+        self.power_on()
+        for step in ("inspect-console", "unlock-console"):
+            with self.subTest(step=step), self.rfb((1280, 720)) as socket:
+                with self.assertRaisesRegex(SystemExit, "Unrecognized console"):
+                    self.cli("resume", "--step", step)
+                self.assertFalse(any(call.args[0][0] == 3 for call in socket.send.call_args_list))
+                self.assertEqual(netboot.recovery.load_ledger(self.run)["unlock_console"], "armed")
+
     @unittest.skipUnless(INSPECT_TOOLS, "age tools, Pillow and zxing-cpp required")
     def test_inspect_console_offer_is_verified_without_saving_or_acknowledging(self):
         self.console_fixture("created")
