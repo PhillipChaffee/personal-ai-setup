@@ -32,7 +32,7 @@ Run `brain status "$RUN"`. Match project, run ID, numeric server, firewall, SSH 
 | Token lost or revoked | Preserve all records. Have an authorized project administrator reconcile the IDs independently before recovery or retirement. Charges can continue. |
 | Missing or invalid `runtime_rev` | Restore the original ledger backup for this project, run and server. Otherwise stop for review. Never guess or edit the revision. |
 | Interactive release `5fb8729` or `c8df6c8` | Use the [original private prompts](#older-runs-and-manual-recovery). Keep `TS_AUTHKEY` and `TOGETHER_API_KEY` out of old helpers. |
-| `8e56538`, `295d725` or current `1cf8072` | All three support `inspect-disk`, `unlock-console`, `--ask-key`, `--browser` and manual provider setup. On `8e56538` check prompts privately. It lacks `inspect-console`. |
+| `8e56538`, `295d725`, `1cf8072` or current `b2a5626` | All support `inspect-disk`, `unlock-console`, `--ask-key`, `--browser` and manual provider setup. Use `inspect-console` on all except `8e56538`, which requires private prompt checks. |
 | Current install interrupted | Check [receipt evidence](#if-the-receipt-is-uncertain). Resume from the last proven step. Never repeat an uncertain submission. |
 | Previously verified guest | Follow [reboot and reconnect](#together-desktop-and-reboot) with its existing enrollment, pins and pairing. |
 
@@ -80,7 +80,7 @@ On interruption [reconcile the same run](#start-with-the-original-run). Only aft
 
 For a current `created` run, check all IDs, both addresses, the applied empty firewall and zero attached volumes. Use the private console exclusively.
 
-**Wait for each transition.** Poll `brain status "$RUN"` for `running` or `off`. Use the prompt check only on `1cf8072` or `295d725` while `running` with no pending cloud write or interrupted SSH confirmation. Run `brain resume "$RUN" --step inspect-console`. It reads once without typing and returns one label.
+**Wait for each transition.** Poll `brain status "$RUN"` for `running` or `off`. Use the prompt check only [on supported releases](#start-with-the-original-run) while `running` with no pending cloud write or interrupted SSH confirmation. Run `brain resume "$RUN" --step inspect-console`. It reads once without typing and returns one label.
 
 | Stage and expected prompt | Wait for |
 | --- | --- |
@@ -91,7 +91,7 @@ For a current `created` run, check all IDs, both addresses, the applied empty fi
 
 On `waiting` or an expected power transition, repeat the check. Pause at most 30 seconds and return control between checks. Stop after 20 minutes per transition or immediately on any error, uncertainty or unexpected label, including a previous prompt. Preserve and [reconcile the original run](#start-with-the-original-run). Skip the probe for `receipt-pending`, `recheck-pending` and established connections. For a previously verified guest at `unlock-required`, check only for `unlock`.
 
-On `295d725`, `waiting` can persist when Ubuntu puts both `Mounting root file system` and `/scripts/local-top` before the unlock prompt on one line. Only the current reader recognizes that layout. At the wait limit, stop and reconcile the same run before [manual recovery](#older-runs-and-manual-recovery). Never change the pin or type on `waiting`.
+On `295d725`, `waiting` can persist when Ubuntu puts both `Mounting root file system` and `/scripts/local-top` before the unlock prompt on one line. `1cf8072` and the current reader recognize that layout. At the wait limit, stop and reconcile the same run before [manual recovery](#older-runs-and-manual-recovery). Never change the pin or type on `waiting`.
 
 A label grants no permission. Each action must recheck its target and prompt. Never probe with an input step or repeat uncertain input, including a receipt, password, Tailscale key or Return.
 
@@ -197,7 +197,7 @@ brain resume "$RUN" --step verify-guest --ip "$BRAIN_IP" --ssh-pin "$SSH_PIN"
 
 After a normal quit or reboot, start with [status](#start-with-the-original-run). For a powered-off server use [private unlock](#private-unlock-and-installed-proof). A restart outside that flow needs manual unlock if still locked. Match the original peer, IP and pins, then run `--step verify-guest`, `--step together` and `--step desktop`. A healthy completed guest needs neither service key. Never re-enroll, unpin or re-pair a verified machine.
 
-The current `desktop` step can reopen a quit app when the exact authenticated `externalGoosed` settings still match this run's `desktop_pairing_sha256`. A saved pairing without that record needs a good live connection first. Never launch over a running disconnected app or overwrite saved choices. Standalone `mac_desktop.py verify` is read-only. On a warning choose **Quit**. Check the original profile and service before resuming.
+The current `desktop` step stops if the socket check lists a process without a socket name. It can reopen a quit app when the exact authenticated `externalGoosed` settings still match this run's `desktop_pairing_sha256`. A saved pairing without that record needs a good live connection first. Never launch over a running disconnected app or overwrite saved choices. Standalone `mac_desktop.py verify` is read-only. On a warning choose **Quit**. Check the original profile and service before resuming.
 
 | Latest stage | Evidence |
 | --- | --- |
