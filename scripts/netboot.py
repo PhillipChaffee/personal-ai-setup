@@ -31,18 +31,18 @@ if __name__ == "__main__":
         netboot_runtime.main(direct=ROOT)
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         sys.exit("Could not verify the pinned runtime or original run directory.")
-
-import autoinstall  # noqa: E402
-import hetzner  # noqa: E402
-import installer_console  # noqa: E402
-import goose_server  # noqa: E402
-import mac_prompt  # noqa: E402
-import netboot_credentials  # noqa: E402
-import netboot_install  # noqa: E402
-import netboot_session  # noqa: E402
-import netboot_postboot as postboot  # noqa: E402
-import netboot_recovery as recovery  # noqa: E402
-import netboot_runtime as runtime  # noqa: E402
+else:
+    import autoinstall
+    import hetzner
+    import installer_console
+    import goose_server
+    import mac_prompt
+    import netboot_credentials
+    import netboot_install
+    import netboot_session
+    import netboot_postboot as postboot
+    import netboot_recovery as recovery
+    import netboot_runtime as runtime
 
 Json = dict[str, Any]
 Inventory = dict[str, list[Json]]
@@ -266,7 +266,6 @@ def record_create_events(run: Path, ledger: Json, output: bytes, returncode: int
 
 
 def terraform_env(run: Path) -> dict[str, str]:
-    # Never inherit workspace, CLI arguments, provider endpoint or credentials selectors.
     env = {key: os.environ[key] for key in ("PATH", "HCLOUD_TOKEN", "HTTPS_PROXY", "HTTP_PROXY",
            "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR")
            if key in os.environ}
@@ -287,7 +286,6 @@ def tf(run: Path, *args: str, journal: Json | None = None) -> str:
     if journal is not None:
         record_create_events(run, journal, result.stdout, result.returncode)
     if result.returncode:
-        # Keep stderr and the public seed out of terminal transcripts.
         raise SystemExit(f"Terraform {args[0]} failed. Check the private run and use status before retrying.")
     return result.stdout.decode()
 
@@ -336,7 +334,6 @@ def state_ids(run: Path, ledger: Json) -> dict[str, int]:
         require(ids or ledger.get("write_pending") != "destroy", "A local resource remains. Inspect the state.")
         ledger["setup_resource_id"] = marker_id(marker["values"], ledger, ids)
     else:
-        # Status can reimport proven cloud IDs after state loss. A local marker cannot be imported.
         ledger.pop("setup_resource_id", None)
     return ids
 
@@ -412,7 +409,6 @@ def prepare(run: Path, args: argparse.Namespace) -> Json:
     os.environ["BRAIN_SSH_PUB"] = str(args.ssh_public_key.absolute())
     public = autoinstall.public_key()
     require(public, "Supply the owner's public Ed25519 key.")
-    # Render with the same verified release used by the optical installer.
     with tempfile.TemporaryDirectory(dir=run) as tmp:
         profile = Path(tmp) / "base-profile"
         profile.write_bytes(autoinstall.release()["user-data"])

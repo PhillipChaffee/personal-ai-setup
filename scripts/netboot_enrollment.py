@@ -24,7 +24,6 @@ def marker(ledger: Json) -> Json:
 
 
 def binding(ledger: Json) -> str:
-    # Match the exact bytes written to /etc/brain-netboot.json by installer.finish.
     return hashlib.sha256(json.dumps(marker(ledger)).encode()).hexdigest()[:32]
 
 
@@ -48,7 +47,7 @@ def browser_qr(console: installer_console.Console, previous: bytes) -> bytes:
         try:
             current = installer_console.read_qr(console)
         except SystemExit:
-            continue  # The console may still be repainting.
+            continue
         if current != previous:
             return current
     raise SystemExit("Wait for the sign-in QR, then retry --browser.")
@@ -107,14 +106,13 @@ def enroll(run: Path, ledger: Json, key: str | None, browser: bool, ask_key: boo
                 begin()
                 frame = browser_qr(console, frame)
             require(frame.startswith(b"https://"), "Expected a private browser sign-in QR.")
-            installer_console.show_login([frame.decode("ascii")])
+            installer_console.show_login(frame.decode("ascii"))
             return
         if not request:
             raise SystemExit("Expected a fresh enrollment QR for this installed server.")
         if key is not None:
             submit(console, frame, request[1], key, begin, guard)
             return
-    # The console may time out while the owner enters a key. Match the entire frame on a fresh connection.
     key = credentials.ask("TS_AUTHKEY")
     with installer_console.connection(hetzner.hcloud("server", "request-console", ledger["server_id"])) as console:
         submit(console, frame, request[1], key, begin, guard)

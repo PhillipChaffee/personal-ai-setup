@@ -88,8 +88,6 @@ def inspect(disk, run, one_shot, expected_sentinel=None):
 
 
 def partial(checkpoint, target):
-    # Persist the first partition-table change of an interrupted repartition. Preserve the
-    # ext4 source and its one-shot GRUB entry, so the real live guard sees the changed GPT.
     with raw_image(checkpoint) as raw:
         command(
             "sfdisk",

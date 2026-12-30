@@ -16,8 +16,8 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-import netboot_session  # noqa: E402
+with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+    import netboot_session
 
 IDS = {"hcloud_firewall.brain": 11, "hcloud_ssh_key.brain": 12, "hcloud_server.brain": 13}
 

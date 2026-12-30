@@ -69,7 +69,6 @@ def capture(*args: str) -> str:
 
 def private_key(ip: str, ssh_pin: str, public: Path, *, password: str) -> str:
     require(password and "\r" not in password and "\n" not in password, "Expected one password.")
-    # No PTY or terminal echo. The password goes only to sudo over pinned OpenSSH.
     ssh = Path(__file__).with_name("mac_ssh.py")
     result = subprocess.run([sys.executable, "-IB", str(ssh), "--identity-public", str(public), ip, ssh_pin,
                              "sudo -kS -p '' cat /etc/personal-ai/pairing.env"],

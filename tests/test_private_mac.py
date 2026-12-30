@@ -8,6 +8,13 @@ from unittest.mock import Mock, patch
 from test_brain_skill import SKILL
 
 
+def monochrome_bgr16(image):
+    pixels = image.tobytes()
+    packed = bytearray(2 * len(pixels))
+    packed[0::2] = packed[1::2] = pixels
+    return bytes(packed)
+
+
 class MacHandoff(unittest.TestCase):
     def setUp(self):
         sys.path.insert(0, str(SKILL / "scripts"))
@@ -26,10 +33,10 @@ class MacHandoff(unittest.TestCase):
         good = "https://login.tailscale.com/a/123456789abcdef0"
         with patch("subprocess.run", side_effect=self.fail), patch("mac_prompt.require_owner_tty"), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
-            for urls in [[], [good, good], [good + "?x"], [good + "\n"], [good + '"'],
-                         [good.replace("https", "http")], [good.replace(".com", ".com.evil")]]:
+            for url in ("", good + "?x", good + "\n", good + '"', good.replace("https", "http"),
+                        good.replace(".com", ".com.evil")):
                 with self.assertRaises(SystemExit):
-                    self.console.show_login(urls)
+                    self.console.show_login(url)
             self.assertEqual(output.getvalue(), "")
 
             def finish(prompt):
@@ -40,7 +47,7 @@ class MacHandoff(unittest.TestCase):
                 return ""
 
             with patch("builtins.input", side_effect=finish) as pause:
-                self.console.show_login([good])
+                self.console.show_login(good)
             pause.assert_called_once()
             self.assertTrue(output.getvalue().endswith("\x1b[2J\x1b[?1049l"))
 
@@ -50,7 +57,7 @@ class MacHandoff(unittest.TestCase):
             with self.subTest(error=error), patch("mac_prompt.require_owner_tty"), \
                     contextlib.redirect_stdout(io.StringIO()) as output, \
                     patch("builtins.input", side_effect=error), self.assertRaises(SystemExit) as stopped:
-                self.console.show_login([link])
+                self.console.show_login(link)
             self.assertNotIn(link, str(stopped.exception))
             self.assertTrue(output.getvalue().startswith("\x1b[?1049h"))
             self.assertTrue(output.getvalue().endswith("\x1b[2J\x1b[?1049l"))
@@ -61,7 +68,7 @@ class MacHandoff(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.console.private({}, "enroll")
             with self.assertRaises(SystemExit):
-                self.console.show_login(["https://login.tailscale.com/a/123456789abcdef0"])
+                self.console.show_login("https://login.tailscale.com/a/123456789abcdef0")
             self.assertEqual(output.getvalue(), "")
 
     def test_optical_handoff_stops_before_requesting_a_console_without_a_private_tty(self):
@@ -141,11 +148,20 @@ class MacHandoff(unittest.TestCase):
         code = z.create_barcode(link, z.BarcodeFormat.QRCode)
         tile = Image.fromarray(z.write_barcode_to_image(code, scale=16))
         panel = Image.new("L", (1280, 800))
-        panel.paste(tile, (0, 48))
         screen = Mock(size=panel.size)
-        screen.frame.return_value = b"".join(bytes([p, p]) for p in panel.tobytes())
+        screen.frame.return_value = bytes(1280 * 800 * 2)
+        with self.assertRaises(SystemExit):
+            self.console.read_qr(screen)
+        panel.paste(tile, (0, 48))
+        screen.frame.return_value = monochrome_bgr16(panel)
         with patch.object(self.console, "connection", return_value=contextlib.nullcontext(screen)), \
                 patch("mac_prompt.require_owner_tty"), patch.object(self.console, "show_login") as display:
             self.console.private({}, "enroll")
-            display.assert_called_once_with([link])
+            display.assert_called_once_with(link)
+            other = z.create_barcode(link + "2", z.BarcodeFormat.QRCode)
+            panel.paste(Image.fromarray(z.write_barcode_to_image(other, scale=16)), (640, 48))
+            screen.frame.return_value = monochrome_bgr16(panel)
+            with self.assertRaises(SystemExit):
+                self.console.private({}, "enroll")
+            display.assert_called_once_with(link)
         screen.press.assert_not_called()

@@ -119,3 +119,11 @@ sudo -Hu goosehub env GOOSE_PATH_ROOT=/data/goose GOOSE_DISABLE_KEYRING=1 \
 Confirm the [base acceptance checks](acceptance.md) before adding [optional coding](coding-agents.md).
 
 For startup errors or a lost connection, follow [recovery after reboot](security.md#after-a-reboot).
+
+## Standalone Terraform
+
+For infrastructure only, use the [Hetzner module](../terraform/hetzner/main.tf) in a separate private directory outside Git. Leave `setup_server` off. Never run raw Terraform against a launcher-managed run.
+
+1. Copy `main.tf`, `outputs.tf` and `.terraform.lock.hcl` into the empty directory. Use Terraform 1.16.2 and supply the dedicated project’s `HCLOUD_TOKEN` through the environment.
+2. In `terraform.tfvars.json`, set a unique `run_id`, `server_type` to `cpx42`, `location` to `hel1`, a fresh Ed25519 `owner_ssh_public_key` without a comment and **public** `user_data`. Debian starts immediately and runs that cloud-init configuration. Keep credentials out of these files.
+3. Check the project and price. Run `terraform init -lockfile=readonly` and `terraform plan`. Expect one firewall, one SSH key and one server. With purchase approval, run `terraform apply` and review the displayed plan before confirming. Keep the private state for future plans and separately authorized destruction.

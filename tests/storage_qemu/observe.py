@@ -16,7 +16,6 @@ REASONS = {
 
 
 def failures(journal, logs, source):
-    # Export fixed labels, source line numbers and reviewed function names.
     tags = {
         "Failed to fetch",
         "Connection refused",

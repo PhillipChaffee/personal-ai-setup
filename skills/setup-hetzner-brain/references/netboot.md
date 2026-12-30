@@ -31,7 +31,7 @@ Run `brain status "$RUN"`. Match project, run ID, numeric server, firewall, SSH 
 | --- | --- |
 | Token lost or revoked | Preserve all records. Have an authorized project administrator reconcile the IDs independently before recovery or retirement. Charges can continue. |
 | Missing or invalid `runtime_rev` | Restore the original ledger backup for this project, run and server. Otherwise stop for review. Never guess or edit the revision. |
-| Older pin, including `5fff56b`, `b2a5626` or an interactive release | See [older runs](#older-runs-and-manual-recovery). Some commands are blocked because they can open apps or change settings. Never bypass that guard. |
+| Older or interactive release | See [older runs](#older-runs-and-manual-recovery). Some commands are blocked because they can open apps or change settings. Never bypass that guard. |
 | Current install interrupted | Check [receipt evidence](#if-the-receipt-is-uncertain). Resume from the last proven step. Never repeat an uncertain submission. |
 | Previously verified guest | Follow [reboot and reconnect](#server-verification-and-reboot) with its existing enrollment and pins. |
 
@@ -112,7 +112,7 @@ For a current `created` run, check all IDs, both addresses, the applied empty fi
 
 On `waiting` or an expected power transition, repeat the check. Pause at most 30 seconds and return control between checks. Stop after 20 minutes per transition or immediately on any error, uncertainty or unexpected label, including a previous prompt. Preserve and [reconcile the original run](#start-with-the-original-run). Skip the probe for `receipt-pending`, `recheck-pending` and established connections. For a previously verified guest at `unlock-required`, check only for `unlock`.
 
-On `295d725`, `waiting` can persist when Ubuntu puts both `Mounting root file system` and `/scripts/local-top` before the unlock prompt on one line. `1cf8072` and the current reader recognize that layout. At the wait limit, stop and reconcile the same run before [manual recovery](#older-runs-and-manual-recovery). Never change the pin or type on `waiting`.
+Never change the pin or type on `waiting`. At the wait limit, check the run before [manual recovery](#older-runs-and-manual-recovery).
 
 A label grants no permission. Each action must recheck its target and prompt. Never probe with an input step or repeat uncertain input, including a receipt, password, Tailscale key or Return.
 
@@ -240,9 +240,9 @@ Before personal use, test restoring a separate encrypted data backup. Verify con
 
 ## Older runs and manual recovery
 
-Use the current launcher with the original ledger. Keep a clean checkout of its exact revision. Older commands vary. Check the original help first. If the launcher refuses an older command, keep the run intact and use independent evidence or the owner's manual recovery route. Never invoke a blocked helper directly.
+Use the current launcher with the original ledger. Keep a clean checkout of its exact revision. Use `brain resume "$RUN" --help` to check the steps available on that revision. Bare `brain resume --help` shows the current release. If the launcher refuses an older command, keep the run intact and use independent evidence or the owner's manual recovery route. Never invoke a blocked helper directly.
 
-- **Older pins.** Use `status` and reviewed `destroy` on the original run. A historical `desktop-verified` entry describes a previous check. It cannot establish current readiness. Never use an older automated Desktop or browser command. Releases `5fb8729` and `c8df6c8` require owner intervention for interactive operations. Keep service keys out of these helpers.
+- **Older pins.** Use `status` and reviewed `destroy` on the original run. A historical `desktop-verified` entry describes a previous check. It cannot establish current readiness. Never use an older automated Desktop or browser command. Keep service keys out of older interactive helpers.
 - **Disk recovery.** For the current release, `brain resume "$RUN" --step recover` without options lets the owner specify the separate backup path and confirm erasure privately. Reconcile an ACK without another erase. If the original release cannot give the owner a safe prompt, stop and preserve the records.
 - **Unexpected prompt.** On the current release use `--step unlock` only at a known empty encrypted-root prompt, or `--step admin-password` for a verified `brainadmin` login or sudo prompt. The owner displays one value with `SHOW <server ID>` and enters it manually in the private server console. Either password display disarms automatic unlock. Stop on uncertainty. Never submit twice.
 - **Interrupted enrollment.** Follow [the initial account checks](#wrong-account-or-stalled-enrollment). For verified, incomplete guests with first boot stopped and a release supporting manual setup, the owner can run `sudo bash /opt/brain-setup/scripts/first-boot.sh --manual` on the guest. Recheck the [guest](#verify-the-guest), configuration and private endpoint. Preserve existing connections and settings.

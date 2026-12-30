@@ -9,6 +9,12 @@ Prepare these read-only inputs before starting the guest.
 - Provide a signed Ubuntu apt snapshot with `dists/` and `pool/` at its root. Include noble, noble-updates, noble-security and noble-backports for amd64 with the release's enabled components. A full [Ubuntu archive mirror](https://launchpad.net/ubuntu/+archivemirrors) or debmirror snapshot works. A smaller mirror must retain signed InRelease files, authenticated indexes including by-hash paths and every selected package for the live recovery tools, kernel, BIOS GRUB, cryptsetup-initramfs, LVM and SSH-enabled target. Use signed metadata valid on the guest clock.
 - The adjacent Dockerfile installs the host tools. The metadata service, owner process and QEMU run in an isolated container. The guest has no mount of the owner directory. During the live boot, the fixture points systemd-resolved at the private gateway. It checks the HTTP origins and signed manifest endpoints selected by apt, then routes apt through the same gateway. Apt verifies archive signatures and package digests during installation.
 
+## Boot media
+
+On an isolated Linux runner with Python 3, QEMU for x86, qemu-img and xorriso, set `NETBOOT_MEDIA` to the verified image directory and `NETBOOT_RESULTS` to an empty private directory. Run `bash tests/netboot-qemu.sh CASE` for each of `valid-media`, `source-disk-busy`, `ram-mount-failure`, `wrong-digest`, `bad-signature` and `interrupted-download`. These checks use a fresh disk overlay and need no apt mirror.
+
+## Encrypted storage
+
 From the repository root, set the two input paths and create a private output directory.
 
 ```sh

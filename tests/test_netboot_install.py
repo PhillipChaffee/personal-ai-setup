@@ -175,7 +175,6 @@ class FreshInstall(unittest.TestCase):
         self.replace(post.installer_console, "show_login", self.fail)
         self.replace(post.credentials, "ask", self.fail)
         self.elapsed = 0
-        # Age and other subprocesses must use their own real wait times.
         clock = SimpleNamespace(sleep=self.pause, monotonic=lambda: self.elapsed)
         for module in (self.install, recovery, post, post.enrollment, post.installer_console):
             self.replace(module, "time", clock)
@@ -285,7 +284,7 @@ class FreshInstall(unittest.TestCase):
         return self.pairing_key
 
     def complete(self):
-        self.install.complete(self.run, self.ledger, self.inputs, self.refresh, self.lock)
+        self.install.complete(self.run, self.ledger, self.inputs, self.refresh, self.lock, guard=self.refresh)
 
     def test_fresh_guest_reaches_verified_server_with_one_of_each_input(self):
         receipt = self.session.receipt

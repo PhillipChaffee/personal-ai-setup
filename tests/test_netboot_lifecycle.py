@@ -17,9 +17,11 @@ import unittest
 import zlib
 from unittest.mock import patch
 
+from test_private_mac import monochrome_bgr16
+
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-import netboot  # noqa: E402
+with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+    import netboot
 
 
 def state(*entries):
@@ -97,7 +99,7 @@ def qr_screen(*frames):
         code = z.create_barcode(frame, z.BarcodeFormat.QRCode)
         tile = Image.fromarray(z.write_barcode_to_image(code, scale=5))
         screen.paste(tile, (i*640, 0))
-    return Image.merge("LA", (screen, screen)).tobytes()  # Black or white BGR16 pixels.
+    return monochrome_bgr16(screen)
 
 
 UNLOCK_TOOLS = shutil.which("age") and shutil.which("age-keygen") and importlib.util.find_spec("PIL")
@@ -622,7 +624,6 @@ class Cli(ProvisioningFixture):
         self.assertFalse(any(self.run.rglob("*.age")) or self.backup.exists() or self.keys)
         self.assertEqual(netboot.recovery.load_ledger(self.run)["stage"], "created")
         receipt = ("--step", "recover", "--backup", str(self.backup), "--approve-disk", self.digest)
-        # A different, still decryptable offer for the same disk cannot inherit approval.
         ledger = netboot.recovery.load_ledger(self.run)
         plain = netboot.recovery.age(["-d", "-i", ledger["identity_file"]], self.cipher)
         other = self.frame[:-len(self.cipher)] + netboot.recovery.age(["-r", ledger["recipient"]], plain)
@@ -796,7 +797,7 @@ class Cli(ProvisioningFixture):
         self.console_fixture("disk-approved")
         self.power_on()
         prompt = unlock_screen(prefix="mount", cursor=True)
-        for column in (0, 108):  # Replace the initial B or add text after the cursor.
+        for column in (0, 108):
             with self.subTest(column=column):
                 changed = bytearray(prompt)
                 for y in range(784, 800):
@@ -873,7 +874,7 @@ class Cli(ProvisioningFixture):
     def test_console_unlock_once_per_observed_power_on_until_guest_proof(self):
         self.console_fixture("disk-approved")
         self.console.frame.return_value = unlock_screen()
-        self.cli("resume", "--step", "power-on")  # already running
+        self.cli("resume", "--step", "power-on")
         with self.assertRaises(SystemExit):
             self.cli("resume", "--step", "unlock-console")
         self.power_on()
@@ -970,7 +971,6 @@ class Cli(ProvisioningFixture):
             with self.assertRaises(SystemExit):
                 self.cli("resume", "--step", "unlock-console")
         self.assertEqual(self.keys, [])
-        # A partial RFB rectangle paints the right label but omits all preceding rows.
         partial = struct.pack(">BxHHHHHI", 0, 1, 0, 784, 1280, 16, 0) + prompt[-last:]
         for step in ("inspect-console", "unlock-console"):
             with self.rfb((1280, 800), partial, partial), self.assertRaises(SystemExit):
@@ -1169,7 +1169,7 @@ class Cli(ProvisioningFixture):
         self.owner.side_effect = None
         self.qr.side_effect = [self.join, self.join, login]
         output = self.enroll(None, "--browser")
-        self.show_login.assert_called_once_with([login.decode()])
+        self.show_login.assert_called_once_with(login.decode())
         self.assertNotIn(login.decode(), output)
         self.assertEqual(self.keys, [65293])
 
@@ -1762,7 +1762,6 @@ class Cli(ProvisioningFixture):
             calls.unlink(missing_ok=True)
             entry = [sys.executable, "-B", str(ctrl / "scripts/mac_prompt.py")]
             if sys.platform != "darwin":
-                # Exercise the same __main__ guard on Linux without launching Terminal.
                 entry = [sys.executable, "-IB", "-c", "import runpy,sys; from pathlib import Path; "
                          "sys.argv.pop(0); sys.platform='darwin'; sys.path.insert(0,str(Path(sys.argv[0]).parent)); "
                          "runpy.run_path(sys.argv[0],run_name='__main__')", str(ctrl / "scripts/mac_prompt.py")]
@@ -1774,12 +1773,7 @@ class Cli(ProvisioningFixture):
         before = (self.run / "ledger.json").read_bytes()
         self.assertEqual(invoke(11)[0], [])
         commands, error = invoke(10)
-        if (checkout / "skills/setup-hetzner-brain/scripts/goose_server.py").is_file():
-            self.assertEqual(set(commands), {"terraform"})  # disputed state stops before hcloud/console
-        else:
-            # A working tree can be testing the new launcher against a pin that still opens a window.
-            self.assertEqual(commands, [])
-            self.assertIn(b"original pinned release", error)
+        self.assertEqual(set(commands), {"terraform"}, error)
         self.assertEqual((self.run / "ledger.json").read_bytes(), before)
         checkout.rename(self.parent / "unavailable")
         self.assertEqual(invoke(10)[0], ["git"])
@@ -2122,14 +2116,13 @@ class Cli(ProvisioningFixture):
                   {"type": "diagnostic", "diagnostic": {"severity": "error"}}]
         def exited(output):
             return "\n".join(json.dumps(e) for e in output).encode()
-        # A started server request without a verified ID is still unresolved.
         pending = {"type": "apply_start", "hook": {"action": "create", "resource": {"addr": netboot.ADDRESSES["server"]}}}
         uncertain = dict(ledger)
         netboot.record_create_events(self.parent, uncertain, exited(events[:-1] + [pending, events[-1]]), 1)
         netboot.reconcile(uncertain, self.inventory, self.ids)
         self.assertEqual(uncertain["write_pending"], "apply")
         netboot.record_create_events(self.run, ledger, exited(events), 1)
-        self.ids = {}  # the recorded Terraform completion ID also supports a verified import
+        self.ids = {}
         self.assertIn("partial", self.cli("status"))
         with self.assertRaisesRegex(SystemExit, "partial"):
             self.cli("plan")

@@ -62,7 +62,6 @@ disk=$(system_disk "/dev/disk/by-uuid/$uuid")
 [[ $(findmnt -nro TARGET -T /boot/grub) == / ]]
 (( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) * 1024 >= bytes + 3221225472 ))
 (( $(df -B1 --output=avail /var/lib | tail -1) >= bytes + 536870912 ))
-# An interrupted or consumed attempt requires inspection; cloud-init never rearms it.
 mkdir -m 0700 "$state"
 cd "$state"
 printf '%s\n' "$run" > run-id

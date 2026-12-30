@@ -81,7 +81,7 @@ def _recover(run: Path, ledger: Ledger, backup: Path, refresh: Refresh, lock_fd:
 
 
 def complete(run: Path, ledger: Ledger, inputs: Inputs, refresh: Refresh, lock_fd: int, *,
-             guard: Refresh | None = None) -> None:
+             guard: Refresh) -> None:
     """Use the caller's run lock and inventory check through the final authenticated server check."""
     server = ledger["server_id"]
     recovery.check_scope(ledger, server)
@@ -106,9 +106,6 @@ def complete(run: Path, ledger: Ledger, inputs: Inputs, refresh: Refresh, lock_f
         require(ledger["power"] == expected, "Server power changed during installation.")
 
     def check_input() -> None:
-        if guard is None:
-            check_power()
-            return
         recovery.verify_lock(run / "run.lock", lock_fd)
         require(ledger["power"] == "running" and recovery.load_ledger(run) == ledger,
                 "The run changed during private input.")

@@ -344,8 +344,6 @@ class Delivery(SkillTest):
                      ("-C", str(checkout), "checkout", "--quiet", "--detach", pin)):
             code, output = self.run_cli("git", *args)
             self.assertEqual(code, 0, output)
-        # Running the actual lifecycle parser checks the entire pinned import tree
-        # before any credentials, Terraform provider, console or network are needed.
         code, output = self.run_cli(sys.executable, "-IB", launcher, "--checkout", checkout,
                                     "resume", self.dir / "run", "--help")
         self.assertEqual(code, 0, output)
@@ -357,13 +355,19 @@ class Delivery(SkillTest):
         self.assertNotIn("desktop", choices[1].split(","))
         for option in ("--ask-key", "--backup", "--approve-disk"):
             self.assertIn(option, output.split())
+        ledger = self.dir / "ledger.json"
+        ledger.write_text("{}")
+        ledger.chmod(0o600)
         for command, options in (("plan", ["--through-server"]),
                                  ("apply", ["--backup", "--ask-keys", "--approve", "--unlock-once"])):
-            code, help_text = self.run_cli(sys.executable, "-IB", launcher, "--checkout", checkout,
-                                           command, self.dir / "run", "--help")
+            code, help_text = self.run_cli(sys.executable, "-IB", launcher, command, "--help")
             self.assertEqual(code, 0, help_text)
             for option in options:
                 self.assertIn(option, help_text.split())
+        code, output = self.run_cli(sys.executable, "-IB", launcher, "resume", ".", "-h")
+        self.assertNotEqual(code, 0)
+        self.assertIn("optical", output)
+        self.assertNotEqual(self.run_cli(sys.executable, "-IB", launcher, "resume")[0], 0)
 
     def test_portable_bundle_contains_only_reviewed_files(self):
         bundle = SKILL / "assets/brain-v1.tar.gz"

@@ -50,8 +50,6 @@ select_brain_media() {
     unset NETBOOT URL TORAM TODISK live_dest PERSISTENT
     export LIVEMEDIA=/run/brain-media/ubuntu.iso LIVEMEDIA_OFFSET=0 NOPERSISTENT=Yes
     selected_brain_mount=
-    # mountroot consults these functions after premount. It may use only the
-    # completed mount below; stock local scanning and URL prompts are excluded.
     find_livefs() { [ -n "$selected_brain_mount" ] && echo "$selected_brain_mount"; }
     do_netmount() { return 1; }
     do_interactive_netmount() { return 1; }

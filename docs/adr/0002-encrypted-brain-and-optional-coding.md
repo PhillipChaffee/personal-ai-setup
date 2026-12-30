@@ -10,6 +10,4 @@ Use one Together provider by default. Keep repository write access on the Mac. E
 
 ## Amendment · December 29, 2026
 
-The [live qualification](../hetzner-trials.md#terraform-network-boot) changes the guided-install default for a fresh Helsinki CPX42 with the [owner's Mac prerequisites](../../skills/setup-hetzner-brain/references/netboot.md#fresh-purchase). Use Terraform network boot for that case. Keep the optical path for inspection before first power-on. Existing installations keep their original method. Both paths require one LUKS-encrypted root and one console unlock per reboot.
-
-The setup skill's pinned launcher provisions, verifies, resumes and retires only its own Terraform run. A general management CLI and interactive setup wizard remain out of scope.
+Use [Terraform network boot](../../skills/setup-hetzner-brain/references/netboot.md#fresh-purchase) for a new Helsinki CPX42 on a supported Mac. The launcher verifies the firewall after the server starts and before the owner approves erasure. Use the powered-off optical path when inspection must precede first boot. Resume existing installations with their original method and release.

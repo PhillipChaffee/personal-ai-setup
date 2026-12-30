@@ -10,6 +10,8 @@ from typing import Protocol
 
 import mac_prompt
 
+RECEIPT_CLEAR_KEY = ord("x")
+
 
 def command(sha: str) -> str:
     if not re.fullmatch("[a-f0-9]{64}", sha):
@@ -164,11 +166,11 @@ def identity(console: Console) -> None:
     print("After installation and Tailscale approval, use the separate Together prompt.")
 
 
-def show_login(urls: list[str]) -> None:
-    if len(urls) != 1 or not re.fullmatch(r"https://login\.tailscale\.com/a/[a-zA-Z0-9_-]{8,128}", urls[0]):
+def show_login(url: str) -> None:
+    if not re.fullmatch(r"https://login\.tailscale\.com/a/[a-zA-Z0-9_-]{8,128}", url):
         sys.exit("Expected one Tailscale sign-in code. Check the private console.")
     with mac_prompt.private_screen():
-        print("Open this link privately to approve only the expected ai-brain:", urls[0])
+        print("Open this link privately to approve only the expected ai-brain:", url)
         input("Press Return here to clear the link and finish. ")
 
 
@@ -179,7 +181,7 @@ def private(info: Mapping[str, str], mode: str) -> None:
             identity(console)
             return
         require(mode == "enroll")
-        show_login([read_qr(console).decode("ascii")])
+        show_login(read_qr(console).decode("ascii"))
 
 
 # Ubuntu 24.04 Fixed16 and VGA16, "Please unlock disk brain-crypt:" at column zero
@@ -238,7 +240,7 @@ def submit_recovery(console: Console, receipt: str, guard: Callable[[], None] | 
     require(bool(re.fullmatch("[a-f0-9]{40}", receipt)))
     if guard:
         guard()
-    console.press(ord("x"))  # Configured as VKILL on this VT only.
+    console.press(RECEIPT_CLEAR_KEY)
     for char in receipt:
         console.press(ord(char))
     if guard:

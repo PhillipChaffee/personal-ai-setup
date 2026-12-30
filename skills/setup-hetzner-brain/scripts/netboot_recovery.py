@@ -82,7 +82,6 @@ def sync_directory(directory: Path) -> None:
 
 
 def save_copy(path: Path, ciphertext: bytes) -> None:
-    # Link a complete, synced mode-0600 file exclusively. A retry can reuse its bytes.
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".brain-age-") as tmp:
         tmp.write(ciphertext)
         tmp.flush()
@@ -183,7 +182,7 @@ def wait_ack(read: Callable[[], bytes], frame: bytes, expected: bytes) -> None:
         try:
             observed = read()
         except SystemExit:
-            observed = b""  # Guest can be repainting while it rechecks the live disk.
+            observed = b""
         if observed == expected:
             return
         require(observed in (frame, b""), "Another session answered. Inspect the pending run.")
@@ -255,7 +254,7 @@ def inspect_disk(run: Path, ledger: Ledger, frame: bytes) -> Ledger:
 def recover(ledger: Ledger, run: Path, server: int, backup: Path, read: Callable[[], bytes],
             submit: Callable[[str], None], consent: Callable[[str, int], bool],
             recheck: Callable[[], None], *, expected_offer: str | None = None,
-            lock_fd: int | None = None) -> tuple[str, int]:
+            lock_fd: int | None = None) -> None:
     check_scope(ledger, server)
     require(backup.is_absolute() and not backup.resolve().is_relative_to(run.resolve()),
             "Choose a separate backup file outside the run directory.")
@@ -312,7 +311,6 @@ def recover(ledger: Ledger, run: Path, server: int, backup: Path, read: Callable
         record["stage"] = "disk-approved"
         write_ledger(run, record)
         ledger.update(record)
-    return serial, size
 
 
 def disk_handoff(run: Path, ledger: Ledger, backup: Path | None, approval: str | None) -> None:

@@ -22,7 +22,6 @@ def require(ok: object, message: str) -> None:
 
 
 def git(directory: Path, *args: str, data: bytes = b"") -> str:
-    # Public release objects. Disable ambient credentials, URL rewrites, hooks and replacements.
     env = dict(PATH=os.environ["PATH"], HOME=str(directory), GIT_CONFIG_GLOBAL=os.devnull,
                GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0")
     env.update({k: os.environ[k] for k in ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy",
@@ -157,11 +156,10 @@ def main(direct: Path | None = None) -> None:
     parser.add_argument("--cache", type=Path, default=Path.home() / ".cache/hetzner-brain/runtimes")
     parser.add_argument("--recovery-server", type=int, help=argparse.SUPPRESS)
     parser.add_argument("command", choices=("render", "plan", "apply", "status", "destroy", "resume"))
-    parser.add_argument("run", type=Path)
+    command_help = (len(sys.argv) > 2 and sys.argv[-1] in ("-h", "--help")
+                    and sys.argv[-2] in ("plan", "resume", "destroy", "apply"))
+    parser.add_argument("run", type=Path, nargs="?" if command_help else None)
     parser.add_argument("flags", nargs=argparse.REMAINDER)
-    if len(sys.argv) == 3 and sys.argv[-1] in ("-h", "--help") and sys.argv[1] in ("plan", "resume", "destroy", "apply"):
-        # Dispatch detailed option help from the pinned runtime without needing a run.
-        sys.argv.insert(2, ".")
     args = parser.parse_args()
     credential = selected_credentials(args.command, args.flags)
     source = args.checkout or direct
@@ -169,7 +167,7 @@ def main(direct: Path | None = None) -> None:
         source = SKILL.parents[1]
     require(args.recovery_server is None or (args.command == "resume" and args.flags == ["--step", "recover"]),
             "Use the recovery server selector only with the private disk-receipt step.")
-    pin = original_revision(args.run, args.recovery_server)
+    pin = original_revision(args.run, args.recovery_server) if args.run is not None else None
     if pin is None:
         if (SKILL / "runtime.rev").is_file():
             pin = (SKILL / "runtime.rev").read_text().strip()
@@ -187,19 +185,16 @@ def main(direct: Path | None = None) -> None:
     enrollment = script.with_name("netboot_enrollment.py").is_file()
     require(server or legacy_allowed(args.command, args.flags, credentials, enrollment),
             "This step could use a GUI on the original pinned release. Preserve the run and check status.")
-    # The checkout was verified before the lifecycle program receives its cloud environment.
     code = ("import sys; from pathlib import Path; "
             "sys.path.insert(0, str(Path(sys.argv.pop(1)).parent)); import netboot; netboot.cli()")
     env = os.environ.copy()
-    # Older verified runtimes do not remove step credentials before starting children.
     if credentials and (args.command == "resume" or (server and script.with_name("netboot_install.py").is_file())):
         env.update(credential)
     env.pop("BRAIN_RECOVERY_SERVER_ID", None)
     if args.recovery_server is not None:
-        # All released runtimes enforce the ledger's immutable ID. Newer ones also
-        # recheck the compatibility command's explicit selection under run.lock.
         env["BRAIN_RECOVERY_SERVER_ID"] = str(args.recovery_server)
-    os.execve(sys.executable, [sys.executable, "-IB", "-c", code, str(script), args.command, str(args.run), *args.flags], env)
+    run_args = [str(args.run)] if args.run is not None else []
+    os.execve(sys.executable, [sys.executable, "-IB", "-c", code, str(script), args.command, *run_args, *args.flags], env)
 
 
 if __name__ == "__main__":

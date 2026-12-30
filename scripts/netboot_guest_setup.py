@@ -40,7 +40,6 @@ def main() -> None:
             sys.exit(78)
         line = frame[1] + b"\n"
     scripts = ROOT / "scripts"
-    # The shipped script reads a missing key as data and checks authenticated ACP.
     subprocess.run(["bash", scripts / "setup-brain.sh"], input=line, check=True)
     for service in ("brain-ssh.service", "goose-serve.service"):
         subprocess.run(["systemctl", "is-active", "--quiet", service], check=True)

@@ -42,7 +42,6 @@ browser() {
   echo "Authorize ai-brain privately using the Tailscale link below."
   tailscale up --hostname=ai-brain --ssh=false --timeout=10m --qr --qr-format=large
 }
-# Keyed netboot delegates setup to the verified Mac.
 netboot=0
 if [[ -f /etc/brain-netboot.json && -f brain-ssh.service && ${1-} != --manual ]]; then
   netboot=1

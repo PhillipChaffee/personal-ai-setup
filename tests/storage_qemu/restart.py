@@ -37,7 +37,6 @@ def wait_until(predicate, seconds):
 
 
 def published():
-    # Watch for the production atomic rename. Other events on / never trigger the stop.
     lib = ctypes.CDLL(None, use_errno=True)
     fd = lib.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
     ensure(fd >= 0)
@@ -102,7 +101,6 @@ def main(evidence, pinned):
     )
     published()
     ensure(pinned())
-    # Do not exercise a legacy profile lacking the independent production stop source.
     ensure(STOP.is_file() and b"Disk approval already consumed" in STOP.read_bytes())
     first = output("systemctl", "show", "-p", "InvocationID", "--value", UNIT).decode().strip()
     ensure(re.fullmatch("[0-9a-f]{32}", first))
@@ -151,7 +149,6 @@ def main(evidence, pinned):
     wait_until(refused, 180)
     after = disk_digest()
     ensure(before == after and refused())
-    # Record public invocation IDs and checksums of the disposable disk.
     print(
         "QA restart " + json.dumps(dict(first=first, second=second, before=before, after=after)),
         file=evidence,

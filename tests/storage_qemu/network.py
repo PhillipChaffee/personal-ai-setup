@@ -70,7 +70,6 @@ def configure(evidence):
                 raise RuntimeError("Missing InRelease at an active Ubuntu apt URI")
         finally:
             conn.close()
-    # The fixture serves only signed Ubuntu archive paths. Route apt explicitly inside the isolated guest.
     proxy = f'"http://{GATEWAY}:80/";\n'
     conf = "".join(f"Acquire::http::Proxy::{host} {proxy}" for host in hosts) + "Acquire::http::Proxy " + proxy
     Path("/etc/apt/apt.conf.d/99-brain-offline-origin").write_text(conf)
@@ -82,7 +81,6 @@ if __name__ == "__main__":
         try:
             configure(evidence)
         except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as err:
-            # Fixed errors and exception classes avoid leaking arbitrary URLs from a failed request.
             print(
                 "QA offline apt preflight failed",
                 str(err) if type(err) is RuntimeError else type(err).__name__,

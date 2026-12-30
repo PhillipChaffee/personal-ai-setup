@@ -12,16 +12,15 @@ import sys
 import time
 from typing import Any
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills/setup-hetzner-brain/scripts"
-sys.path[:0] = [str(SCRIPTS), str(Path(__file__).resolve().parent)]
-import goose_server  # noqa: E402
-import hetzner  # noqa: E402
-import installer_console  # noqa: E402
-import mac_prompt  # noqa: E402
-import netboot_credentials as credentials  # noqa: E402
-import netboot_enrollment as enrollment  # noqa: E402
-import netboot_recovery as recovery  # noqa: E402
+import goose_server
+import hetzner
+import installer_console
+import mac_prompt
+import netboot_credentials as credentials
+import netboot_enrollment as enrollment
+import netboot_recovery as recovery
 
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills/setup-hetzner-brain/scripts"
 Json = dict[str, Any]
 require = recovery.require
 STEPS = ("inspect-console", "inspect-disk", "recover", "power-on", "unlock-console", "unlock", "admin-password",
@@ -215,8 +214,6 @@ def begin_recheck(run: Path, ledger: Json, step: str) -> None:
                 and all(ledger.get(k) for k in ("tailnet_ip", "ssh_pin", "tls_pin")),
                 "Restore the original server endpoint and pairing record before retrying.")
     if ledger["stage"] in (*VERIFIED, "unlock-required"):
-        # Retain the pinned endpoint and original disk receipt. The next boot ID
-        # becomes current only after fresh, successful guest and storage proof.
         if ledger.get("boot_id"):
             ledger["last_verified_boot"] = ledger["boot_id"]
         ledger.update(stage=RECHECK_PENDING, boot_id=None)
@@ -243,7 +240,6 @@ def record_guest(run: Path, ledger: Json, ip: str, pin: str, public: Path, passw
     if pending_qr:
         require_console_prompt(facts)
         digest, boot_tag, node = pending_qr
-        # Match the guest's sha256sum of /proc/sys/kernel/random/boot_id, including its newline.
         require(hashlib.sha256((facts["boot_id"] + "\n").encode()).hexdigest()[:16] == boot_tag,
                 "The console and pinned SSH guest report different boots.")
         pending = {"sha256": digest, "boot_id": facts["boot_id"]}
@@ -281,7 +277,6 @@ def verify_console(run: Path, ledger: Json, public: Path, password: str,
         ip, pin = endpoint(address, fingerprint, ledger)
         digest = hashlib.sha256(frame).hexdigest()
         require(not pending or pending["sha256"] == digest, "The pending console SSH identity changed.")
-        # Console reconnection can span a reboot. Recheck after reading the offer.
         facts = record_guest(run, ledger, ip, pin, public, password, None if pending else (digest, boot_tag, node))
         if facts["setup"] == "inactive":
             return facts

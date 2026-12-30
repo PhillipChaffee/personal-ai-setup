@@ -28,6 +28,8 @@ CONFIG = Path("/autoinstall.yaml")
 Inventory = tuple[str, int, str, int]
 OFFER = b"BRAIN-NETBOOT/1 "
 ACK = b"BRAIN-ACCEPTED/1 "
+ACK_DISPLAY_SECONDS = 12
+RECEIPT_CLEAR_KEY = b"x"
 INTERRUPTS = (signal.SIGHUP, signal.SIGTERM)
 
 
@@ -100,8 +102,7 @@ def configure_receipt_input(fd: int) -> None:
     hidden = termios.tcgetattr(fd)
     hidden[3] &= ~(termios.ECHO | termios.ECHONL | termios.ISIG | termios.IEXTEN)
     hidden[3] |= termios.ICANON
-    # Reserve a printable, non-hex key for clearing a partially typed receipt.
-    hidden[6][termios.VKILL] = b"x"
+    hidden[6][termios.VKILL] = RECEIPT_CLEAR_KEY
     termios.tcsetattr(fd, termios.TCSAFLUSH, hidden)
 
 
@@ -161,10 +162,10 @@ def authorize(run_id: str, server_id: int, disk_serial: str, disk_bytes: int,
         response = os.read(fd, 128).rstrip(b"\n")
         if not re.fullmatch(b"[0-9a-f]{40}", response):
             raise SystemExit("Unexpected receipt format.")
-        os.write(fd, b"\033[2J\033[H")  # Stop advertising readiness while rechecking the disk.
+        os.write(fd, b"\033[2J\033[H")
         credentials = session.accept(response.decode("ascii"), recheck())
         show(fd, session.ack)
-        time.sleep(12)  # Allow the Mac to observe acceptance before restoring the installer.
+        time.sleep(ACK_DISPLAY_SECONDS)
         return credentials
 
 
@@ -290,8 +291,6 @@ def discover(run_id: str, recipient: str) -> Target:
         actual = set(output("wipefs", "--no-act", "--noheadings", "--output", "TYPE", node["path"]).split())
         expected = {"gpt", "PMBR"} if node is disk else {node["fstype"]} if node["fstype"] else set()
         require(actual == expected, "Unrecognized Debian bootstrap partitions.")
-    # Reopen the verified source read-only and check its run/instance/recipient
-    # markers, consumed GRUB entry, RAM media and whole-disk exclusive access.
     subprocess.run(["bash", ASSETS / "bootstrap.sh", "source-released", run_id], check=True)
     props = dict(line.split("=", 1) for line in
                  output("udevadm", "info", "-q", "property", "-n", disk["path"]).splitlines())
@@ -328,8 +327,6 @@ def cleanup_private() -> None:
 
 
 def start_disk_pin(target: Target) -> str:
-    # An open gendisk retains the virtio-blk/SCSI disk index even on unplug.
-    # Curtin can never reopen a replacement under this hardware device name.
     driver = Path("/sys/dev/block", target.major_minor, "device/driver").resolve(strict=True).name
     require(driver in {"virtio_blk", "sd"} and re.fullmatch(r"/dev/(?:vd|sd)[a-z]+", target.disk),
             "Unqualified system disk driver.")
@@ -449,7 +446,7 @@ def configure_target_user(path: Path) -> None:
                         "setup_user_keys(set(sys.stdin.read().splitlines()), 'brainadmin')")
         subprocess.run(["chroot", "/target", "/usr/bin/python3", "-I", "-c", install_keys],
                        input=("\n".join(keys) + "\n").encode(), check=True)
-    userdata["users"] = []  # The account and its authorized keys now exist.
+    userdata["users"] = []
     datasource["userdata_raw"] = "#cloud-config\n" + json.dumps(userdata)
     pending = path.with_suffix(".pending")
     with pending.open("x") as stream:

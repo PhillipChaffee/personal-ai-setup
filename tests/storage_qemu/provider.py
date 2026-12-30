@@ -85,8 +85,6 @@ def provider(case, run, server, seed, media, archive, directory, release):
         "public-ipv4": "169.254.169.15",
         "network-config": network,
     }
-    # The vendor setup installs the test HTTPS CA in the disposable Debian source and starts a
-    # passive observer in the live guest. Cold boots use the original uninstrumented metadata.
     vendor = "#cloud-config\n" + json.dumps(
         {
             "bootcmd": [

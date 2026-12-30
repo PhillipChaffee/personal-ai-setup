@@ -1,9 +1,7 @@
 """Run stock Debian GRUB against the offline signed release in a disposable x86 VM."""
 import base64
 import io
-import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import shlex
@@ -19,8 +17,6 @@ LIVE_CASES = {"valid-media", "source-disk-busy", "ram-mount-failure"}
 CASES = LIVE_CASES | {"wrong-digest", "bad-signature", "interrupted-download"}
 RELEASE = json.loads((ROOT / "installer/ubuntu/release.json").read_text())
 
-# Bind only the guest's loopback. The QEMU NIC has no outbound route. The
-# second optical drive supplies exactly the published release bytes.
 SERVER = r'''
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import os, shutil, ssl
@@ -56,8 +52,8 @@ server.serve_forever()
 '''
 
 
-def command(*args, **kwargs):
-    return subprocess.run(args, check=True, **kwargs)
+def command(*args):
+    subprocess.run(args, check=True)
 
 
 def make_seed(case, media, result):
@@ -72,15 +68,9 @@ def make_seed(case, media, result):
     bundle = config["write_files"][0]
     with tarfile.open(fileobj=io.BytesIO(base64.b64decode(bundle["content"])), mode="r:xz") as archive:
         assets = {entry.name: archive.extractfile(entry).read() for entry in archive}
-    hashes = [f"{hashlib.sha256(assets[name]).hexdigest()}  {name}\n" for name in ("bootstrap.sh", "ram-iso.sh")]
-    (result / "source-sha256.txt").write_text("".join(hashes))
-    # NoCloud replaces the provider datasource in the guest lab. Redirect its
-    # virtual console to a serial log while retaining the production GRUB entry.
     original = assets["bootstrap.sh"]
     assert original.count(b"ci.ds=Hetzner") == 1
     if case == "ram-mount-failure":
-        # After authenticating the copy, present a zero-length file at the only
-        # permitted mount path. A genuine bootable optical ISO is still visible.
         guard = b"select_brain_media || stop_brain_media"
         assert original.count(guard) == 1
         original = original.replace(guard, b"umount /run/brain-media || stop_brain_media\n"
@@ -212,21 +202,11 @@ def main():
     seed = result / "seed.iso"
     disk = result / "system.qcow2"
     serial = result / "debian.log"
-    prepared = os.getenv("NETBOOT_PREPARED_DISK")
-    if prepared:
-        if case != "source-disk-busy":
-            raise SystemExit("Only the busy-disk scenario can reuse the verified Debian checkpoint.")
-        disk = Path(prepared).resolve(strict=True)
-        if (disk.parent / "source-sha256.txt").read_bytes() != (result / "source-sha256.txt").read_bytes():
-            raise SystemExit("The prepared boot checkpoint belongs to different installer sources.")
-    else:
-        command("qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", debian, disk, "12G")
-        log = boot(disk, ubuntu, seed, serial)
+    command("qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", debian, disk, "12G")
+    log = boot(disk, ubuntu, seed, serial)
     if case in LIVE_CASES:
-        if not prepared and not marker(log, "BRAIN-NETBOOT selected verified media"):
+        if not marker(log, "BRAIN-NETBOOT selected verified media"):
             raise SystemExit(f"Debian failed to select the verified GRUB boot: {serial}")
-        # A cold start exercises the saved GRUB entry. Keep the offline staging
-        # checkpoint read-only, so the negative test gets an independent disk.
         target = result / "live.qcow2"
         command("qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", disk, target)
         serial = result / "live.log"

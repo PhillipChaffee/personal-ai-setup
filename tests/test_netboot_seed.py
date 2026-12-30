@@ -85,8 +85,6 @@ class SeedTests(unittest.TestCase):
         self.assertNotIn("identity", live)
 
     def test_casper_mount_failure_cannot_select_another_disk_or_network_iso(self):
-        # Exercise the actual code sourced in Casper's parent shell. Mounting
-        # the single permitted file fails; alternate paths would succeed.
         policy = '''
         mountpoint=/cdrom
         NETBOOT=url

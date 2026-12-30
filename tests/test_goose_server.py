@@ -69,7 +69,6 @@ class GooseServer(unittest.TestCase):
                 try:
                     super().handle()
                 except (BrokenPipeError, ConnectionResetError):
-                    # A pin mismatch closes TLS before sending any HTTP bytes.
                     if getattr(self, "raw_requestline", None):
                         raise
 

@@ -1,6 +1,6 @@
 """Exercise recovery with disposable age identities and a simulated Hetzner console."""
 import contextlib
-import importlib
+import importlib.util
 import io
 import json
 import os
@@ -11,6 +11,8 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+
+from test_private_mac import monochrome_bgr16
 
 ROOT = Path(__file__).resolve().parents[1]
 DISK = ("trial-1", 123, "disk-serial-01", 163840000000)
@@ -58,9 +60,15 @@ class Recovery(unittest.TestCase):
         self.frame = self.session.ack
 
     def recover(self, consent=True):
-        return self.mac.recover(self.ledger, self.run, DISK[1], self.backup,
-                                lambda: self.frame, self.submit, lambda *_: consent,
-                                lambda: None)
+        self.mac.recover(self.ledger, self.run, DISK[1], self.backup,
+                         lambda: self.frame, self.submit, lambda *_: consent,
+                         lambda: None)
+
+    def assert_disk_approved(self):
+        saved = json.loads(self.record.read_bytes())
+        self.assertEqual(saved["stage"], "disk-approved")
+        self.assertEqual(saved["disk_serial"], DISK[2])
+        self.assertEqual(saved["disk_bytes"], DISK[3])
 
     def test_cloud_write_pending_blocks_new_or_resumed_recovery(self):
         for stage in ("created", "receipt-pending"):
@@ -118,8 +126,8 @@ class Recovery(unittest.TestCase):
             return run(argv, **kwargs)
 
         with contextlib.redirect_stdout(io.StringIO()) as out, patch("subprocess.run", new=observe):
-            observed = self.recover()
-        self.assertEqual(observed, DISK[2:])
+            self.recover()
+        self.assert_disk_approved()
         self.assertEqual(initial.st_ino, self.backup.stat().st_ino)
         saved = json.loads(subprocess.check_output(["age", "-d", "-i", str(self.identity),
                                                      str(self.backup)]))
@@ -157,14 +165,10 @@ class Recovery(unittest.TestCase):
         self.assertEqual(self.writes, [])
 
     def test_frame_renders_at_hetzner_console_dimensions(self):
-        try:
-            import qrcode  # noqa: F401
-            from PIL import Image
-            import zxingcpp  # noqa: F401
-        except ImportError:
+        if not all(importlib.util.find_spec(name) for name in ("qrcode", "PIL", "zxingcpp")):
             self.skipTest("Requires qrcode, Pillow and zxing-cpp")
+        from PIL import Image
         from unittest.mock import Mock
-        # Render the same black/white half-blocks as the Linux console, 8x16 font.
         frame = Image.new("L", (1280, 800))
         for row, glyphs in enumerate(self.guest.qr_rows(self.frame, 160, 50)):
             for col, glyph in enumerate(glyphs):
@@ -173,7 +177,7 @@ class Recovery(unittest.TestCase):
                         x, y = col*8, row*16 + half*8
                         frame.paste(255, (x, y, x+8, y+8))
         console = Mock(size=frame.size)
-        console.frame.return_value = b"".join(bytes([p,p]) for p in frame.tobytes())
+        console.frame.return_value = monochrome_bgr16(frame)
         self.assertEqual(self.console.read_qr(console), self.frame)
 
     def test_changed_screen_or_unconfirmed_receipt_cannot_report_success(self):
@@ -251,24 +255,22 @@ class Recovery(unittest.TestCase):
                 patch.object(self.mac, "check_live", calls), \
                 patch.object(auth, "hcloud", return_value={"wss_url": "wss://temporary-grant"}), \
                 patch.object(mac_prompt, "launch", side_effect=owner):
-            with self.assertRaises(SystemExit):  # A window exit alone cannot approve a disk.
+            with self.assertRaises(SystemExit):
                 self.mac.launch_recovery(self.run, DISK[1], mac_prompt.launch)
         self.assertGreaterEqual(calls.call_count, 2)
 
     def test_largest_supported_identifiers_fit_the_console(self):
         import secrets
-        try:
-            import qrcode  # noqa: F401
-        except ImportError:
+        if importlib.util.find_spec("qrcode") is None:
             self.skipTest("Install qrcode for real console sizing")
         session = self.guest.Session(secrets.token_hex(24), 9876543210, secrets.token_hex(64),
                                      1000000000000, self.recipient)
         self.assertLessEqual(len(self.guest.qr_rows(session.offer, 160, 50)), 50)
 
     def handoff(self, *, submit=None, consent=None, read=None):
-        return self.mac.recover(json.loads(self.record.read_bytes()), self.run, DISK[1], self.backup,
-                                read or (lambda: self.frame), submit or self.submit,
-                                consent or (lambda *_: True), lambda: None)
+        self.mac.recover(json.loads(self.record.read_bytes()), self.run, DISK[1], self.backup,
+                         read or (lambda: self.frame), submit or self.submit,
+                         consent or (lambda *_: True), lambda: None)
 
     def test_pending_fingerprint_is_durable_before_first_write(self):
         import hashlib
@@ -299,9 +301,9 @@ class Recovery(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.handoff()
         self.frame = original
-        self.assertEqual(self.handoff(), DISK[2:])
+        self.handoff()
+        self.assert_disk_approved()
         self.assertEqual(len(self.writes), 1)
-        self.assertEqual(json.loads(self.record.read_bytes())["stage"], "disk-approved")
 
     def test_failure_recording_final_ack_can_resume(self):
         replace = os.replace
@@ -421,5 +423,6 @@ class Recovery(unittest.TestCase):
         with self.assertRaises(ConnectionError):
             self.handoff(submit=interrupt)
         screens = iter([self.frame, b"installed"])
-        self.assertEqual(self.handoff(read=screens.__next__), DISK[2:])
+        self.handoff(read=screens.__next__)
+        self.assert_disk_approved()
         self.assertEqual(len(self.writes), 1)

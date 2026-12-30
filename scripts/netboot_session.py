@@ -78,7 +78,6 @@ def _request(stream: socket.socket, pid: int, run_id: str) -> dict[str, int]:
 
 
 def _writer(fd: int) -> int:
-    # F_GETLK identifies the process holding the conflicting whole-file lock.
     if sys.platform == "darwin":
         layout, query = "qqihh", (0, 0, 0, fcntl.F_RDLCK, os.SEEK_SET)
     else:
@@ -137,7 +136,6 @@ def _capture(fd: int, output: bytearray, started: threading.Event, stop: threadi
 
 
 def _stop(process: subprocess.Popen[bytes]) -> None:
-    # Let a disconnected provisioner fail normally so Terraform can persist state.
     try:
         process.wait(timeout=2)
     except subprocess.TimeoutExpired:

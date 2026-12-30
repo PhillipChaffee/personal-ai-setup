@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "storage_qemu"))
-import run as storage  # noqa: E402
+import run as storage
 
 
 class InstalledConsoleTests(unittest.TestCase):

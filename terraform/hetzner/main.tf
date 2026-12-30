@@ -57,7 +57,6 @@ resource "hcloud_firewall" "brain" {
   name   = local.name
   labels = local.labels
 
-  # The server owns its initial attachment. The runner checks all live targets.
   lifecycle {
     ignore_changes = [apply_to]
   }
@@ -94,7 +93,6 @@ variable "setup_server" {
   description = "Keep the reviewed apply open through encrypted installation and Goose server verification."
 }
 
-# A failed setup check must never mark the server for replacement.
 resource "terraform_data" "setup" {
   count = var.setup_server ? 1 : 0
   input = {

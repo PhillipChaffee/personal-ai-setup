@@ -20,7 +20,6 @@ def checked(name: str, value: str) -> str:
     if name == "TS_AUTHKEY" and AUTH_KEY.fullmatch(value):
         return value
     if name == "TOGETHER_API_KEY" and not re.match(r"(?:tskey-|tgo_|gh[pousr]_|github_pat_|glpat-|sk-)", value):
-        # Legacy project keys are opaque. This is a local typo check, not provider authentication.
         body = value.removeprefix("tgp_v1_")
         if re.fullmatch(r"[A-Za-z0-9._=-]{16,}", body) and re.search(r"[A-Za-z0-9]", body):
             return value

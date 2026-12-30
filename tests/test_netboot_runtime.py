@@ -43,7 +43,6 @@ class PinnedRuntime(unittest.TestCase):
             shutil.copyfile(ROOT / credentials, source / credentials)
             git("add", ".")
             git("commit", "-qm", "credential-aware runtime")
-            # f6a06f2 can take Together credentials but unconditionally opens a browser on enroll.
             credentials_only = git("rev-parse", "HEAD")
             (source / "scripts/netboot_enrollment.py").touch()
             git("add", ".")
@@ -112,7 +111,7 @@ class PinnedRuntime(unittest.TestCase):
                     ledger.chmod(0o600)
                     secrets_env = dict(TOGETHER_API_KEY=together, TS_AUTHKEY=enrollment)
                     if allowed and ("--ask-key" in args or "--browser" in args):
-                        secrets_env[allowed] = ""  # An explicit empty key must reach validation.
+                        secrets_env[allowed] = ""
                     proc = subprocess.run([sys.executable, "-IB", str(skill / LAUNCHER), "--checkout", str(source),
                                            command, str(run), *args], env=env | secrets_env, capture_output=True, text=True)
                     if allowed is None:
@@ -124,7 +123,6 @@ class PinnedRuntime(unittest.TestCase):
                         self.assertEqual(proc.stdout.strip(), allowed)
                     self.assertEqual(ledger.read_text(), before)
 
-            # The compatibility command uses the verified cache populated above, never the new pin.
             shutil.copyfile(ROOT / SKILL / "scripts/mac_prompt.py", skill / "scripts/mac_prompt.py")
             ledger.write_text(json.dumps(dict(method="terraform-netboot", runtime_rev=supervised, server_id=10)))
             proc = subprocess.run([sys.executable, "-IB", "-c",
@@ -168,7 +166,6 @@ class PinnedRuntime(unittest.TestCase):
             run = root / "run"
             run.mkdir(mode=0o700)
             events = root / "fetches"
-            # Public transport boundary: rewrite only the hardcoded official URL, and never use the network.
             helper = root / "git"
             real = shutil.which("git")
             helper.write_text("#!" + sys.executable + "\n" + f"""
@@ -199,7 +196,6 @@ os.execv({real!r}, [{real!r}, *args])
             self.assertEqual(render(skill / LAUNCHER), one)
             git("add", ".")
             git("commit", "-qm", "ship pin")
-            # Use a fresh cache: a checkout one commit past its runtime resolves locally.
             self.assertEqual(render(src / "scripts/netboot.py", "--cache", str(root / "offline")), one)
             self.assertEqual(events.read_text(), "fetch\n")
             shallow = root / "shallow"

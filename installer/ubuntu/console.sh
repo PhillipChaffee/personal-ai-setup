@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Sourced only on keyed netboot installs.
 clear_console() {
   printf '\033[2J\033[H'
 }
