@@ -1,5 +1,7 @@
 # Acceptance tests
 
+For the single Terraform apply migration, compare each candidate against the [preservation checklist](single-apply.md). The results below belong to the existing installers.
+
 The **base** is complete when A1–A5 pass. Coding is a separate opt-in. Run B1–B5 for both OpenCode and Pi only when that option is selected.
 
 Use synthetic prompts and a disposable GitHub repo. Record the commit, client and service versions, test results and PR links. Keep credentials out of the record. Live model tests require separate, bounded billing approval. One Desktop message can trigger several requests. Skip sends if the limit cannot be enforced.
