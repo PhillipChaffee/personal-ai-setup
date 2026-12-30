@@ -10,4 +10,4 @@
 
 **Publication** means a user-approved branch push and pull request from the Mac. The brain receives no GitHub write credentials from setup.
 
-See [acceptance tests](docs/acceptance.md) and [ADR 0002](docs/adr/0002-encrypted-brain-and-optional-coding.md).
+See the [acceptance tests](docs/acceptance.md).
