@@ -44,14 +44,21 @@ class PinnedRuntime(unittest.TestCase):
             git("add", ".")
             git("commit", "-qm", "credential-aware runtime")
             current = git("rev-parse", "HEAD")
-            (skill / "runtime.rev").write_text(current)
+            (source / "scripts/netboot_install.py").touch()
+            git("add", ".")
+            git("commit", "-qm", "supervised runtime")
+            supervised = git("rev-parse", "HEAD")
+            (skill / "runtime.rev").write_text(supervised)
             together, enrollment = secrets.token_hex(), secrets.token_hex()
             ledger = run / "ledger.json"
-            for revision in (old, current):
+            for revision in (old, current, supervised):
                 ledger.write_text(json.dumps(dict(method="terraform-netboot", runtime_rev=revision)))
                 ledger.chmod(0o600)
                 for command, args, allowed in (
                         ("status", [], ""), ("resume", ["--step", "desktop"], ""),
+                        ("apply", ["--approve", "code"], ""),
+                        ("apply", ["--approve", "code", "--backup", "/separate.age"],
+                         "TOGETHER_API_KEY TS_AUTHKEY" if revision == supervised else ""),
                         ("resume", ["--step", "enroll"], "TS_AUTHKEY"),
                         ("resume", ["--step", "enroll", "--browser"], "TS_AUTHKEY"),
                         ("resume", ["--step", "enroll", "--ask-key"], "TS_AUTHKEY"),
@@ -65,7 +72,7 @@ class PinnedRuntime(unittest.TestCase):
                         proc = subprocess.run([sys.executable, "-IB", str(skill / LAUNCHER), "--checkout", str(source),
                                                command, str(run), *args], env=env | credentials, capture_output=True, text=True)
                         self.assertEqual(proc.returncode, 0, proc.stderr)
-                        self.assertEqual(proc.stdout.strip(), allowed if revision == current else "")
+                        self.assertEqual(proc.stdout.strip(), allowed if revision != old else "")
 
     def test_offline_pins_render_the_same_bytes_and_preserve_the_operator_checkout(self):
         with tempfile.TemporaryDirectory() as name:

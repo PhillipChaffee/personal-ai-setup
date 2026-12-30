@@ -1,5 +1,6 @@
 """Unlock and verify one Terraform brain through its owner console and pinned SSH."""
 import argparse
+from collections.abc import Callable
 import hashlib
 import ipaddress
 import json
@@ -94,7 +95,7 @@ def inspect_console(run: Path, ledger: Json) -> str:
         return "ssh"
 
 
-def unlock_console(run: Path, ledger: Json) -> None:
+def unlock_console(run: Path, ledger: Json, guard: Callable[[], None] | None = None) -> None:
     # Echo is disabled. Pixels alone cannot distinguish an empty input buffer from a partial attempt.
     require(ledger.get("power") == "running" and ledger.get("unlock_console") == "armed",
             "Use --step unlock manually unless this run just powered on the approved disk without an earlier attempt.")
@@ -110,8 +111,12 @@ def unlock_console(run: Path, ledger: Json) -> None:
             require(recovery.load_ledger(run) == ledger, "The run changed during console verification.")
             ledger["unlock_console"] = "attempted"
             recovery.write_ledger(run, ledger)
+            if guard:
+                guard()
             for char in password:
                 console.press(ord(char))
+            if guard:
+                guard()
             console.press(enrollment.RETURN)
     except (OSError, KeyboardInterrupt, SystemExit):
         if ledger.get("unlock_console") == "attempted":
@@ -192,6 +197,8 @@ def begin_recheck(run: Path, ledger: Json, step: str) -> None:
             ledger.setdefault("desktop_paired", True)
         # Retain the pinned endpoint and original disk receipt. The next boot ID
         # becomes current only after fresh, successful guest and storage proof.
+        if ledger.get("boot_id"):
+            ledger["last_verified_boot"] = ledger["boot_id"]
         ledger.update(stage=RECHECK_PENDING, boot_id=None)
         recovery.write_ledger(run, ledger)
 
@@ -202,18 +209,25 @@ def require_console_prompt(facts: Json) -> None:
 
 
 def record_guest(run: Path, ledger: Json, ip: str, pin: str, public: Path, password: str,
-                 pending_qr: tuple[str, str] | None = None, *, manual: bool = False) -> Json:
+                 pending_qr: tuple[str, str, str] | None = None, *, manual: bool = False,
+                 expected_boot: str | None = None) -> Json:
+    if "tailnet_node_id" in ledger:
+        enrollment.require_node(ledger["tailnet_node_id"], ip)
     collector = Path(__file__).with_name("netboot_guest.py").read_text()
     facts = json.loads(ssh(ip, pin, public, "python3 -I -c " + shlex.quote(collector), password))
     prove(ledger, facts, ip)
+    require(facts["boot_id"] != ledger.get("retired_boot_id"),
+            "The guest still reports the boot observed before power-off. Verify the current boot.")
+    require(expected_boot is None or facts["boot_id"] == expected_boot,
+            "The installed guest rebooted. Verify this boot before continuing.")
     if pending_qr:
         require_console_prompt(facts)
-        digest, boot_tag = pending_qr
+        digest, boot_tag, node = pending_qr
         # Match the guest's sha256sum of /proc/sys/kernel/random/boot_id, including its newline.
         require(hashlib.sha256((facts["boot_id"] + "\n").encode()).hexdigest()[:16] == boot_tag,
                 "The console and pinned SSH guest report different boots.")
         pending = {"sha256": digest, "boot_id": facts["boot_id"]}
-        ledger.update(stage=RECHECK_PENDING, boot_id=None, pending_ssh_qr=pending)
+        ledger.update(stage=RECHECK_PENDING, boot_id=None, pending_ssh_qr=pending, tailnet_node_id=node)
     else:
         if "pending_ssh_qr" in ledger and not manual:
             pending = ledger["pending_ssh_qr"]
@@ -227,12 +241,13 @@ def record_guest(run: Path, ledger: Json, ip: str, pin: str, public: Path, passw
         ledger.pop("pending_ssh_qr", None)
         ledger.pop("unlock_console", None)
         ledger.update(stage="installed", boot_id=facts["boot_id"])
-    ledger.update(tailnet_ip=ip, ssh_pin=pin)
+    ledger.update(tailnet_ip=ip, ssh_pin=pin, last_verified_boot=facts["boot_id"])
     recovery.write_ledger(run, ledger)
     return dict(facts)
 
 
-def verify_console(run: Path, ledger: Json, public: Path, password: str) -> Json:
+def verify_console(run: Path, ledger: Json, public: Path, password: str,
+                   refresh: Callable[[], None] | None = None) -> Json:
     """Save the proven endpoint before Return. An interrupted run can finish this prompt only."""
     pending = ledger.get("pending_ssh_qr")
     if "pending_ssh_qr" in ledger:
@@ -242,15 +257,17 @@ def verify_console(run: Path, ledger: Json, public: Path, password: str) -> Json
             return facts
         require_console_prompt(facts)
     with installer_console.connection(hetzner.hcloud("server", "request-console", ledger["server_id"])) as console:
-        frame, address, fingerprint, boot_tag = enrollment.ssh_offer(console, ledger)
+        frame, address, fingerprint, boot_tag, node = enrollment.ssh_offer(console, ledger)
         ip, pin = endpoint(address, fingerprint, ledger)
         digest = hashlib.sha256(frame).hexdigest()
         require(not pending or pending["sha256"] == digest, "The pending console SSH identity changed.")
         # Console reconnection can span a reboot. Recheck after reading the offer.
-        facts = record_guest(run, ledger, ip, pin, public, password, None if pending else (digest, boot_tag))
+        facts = record_guest(run, ledger, ip, pin, public, password, None if pending else (digest, boot_tag, node))
         if facts["setup"] == "inactive":
             return facts
         require_console_prompt(facts)
+        if refresh:
+            refresh()
         enrollment.unchanged(console, frame)
         console.press(enrollment.RETURN)
     for delay in (.25, .5, 1):
@@ -303,7 +320,8 @@ def verify_setup(ip: str, pin: str, public: Path, password: str, boot_id: str) -
     return tls
 
 
-def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
+def postboot(run: Path, ledger: Json, args: argparse.Namespace, *, expected_boot: str | None = None,
+             refresh: Callable[[], None] | None = None) -> None:
     step, server = args.step, ledger["server_id"]
     if step == "inspect-console":
         print(inspect_console(run, ledger))
@@ -327,7 +345,7 @@ def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
         return
     require(ledger.get("power") == "running", "Wait for the running server. Inspect status before power-on.")
     if step == "unlock-console":
-        unlock_console(run, ledger)
+        unlock_console(run, ledger, refresh)
         return
     if step in ("unlock", "admin-password"):
         read_copies(run, ledger)
@@ -343,7 +361,7 @@ def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
     if step == "enroll":
         require(sys.platform == "darwin", "Authorize the console's ai-brain enrollment link privately on Linux.")
         read_copies(run, ledger)
-        enrollment.enroll(ledger, args.ts_authkey, args.browser, args.ask_key)
+        enrollment.enroll(run, ledger, args.ts_authkey, args.browser, args.ask_key, refresh)
         return
     verified_pairing = ledger.get("desktop_pairing_sha256")
     if step == "desktop" and ("desktop_paired" in ledger or "desktop_pairing_sha256" in ledger):
@@ -364,16 +382,18 @@ def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
     public = run / "owner-ssh.pub"
     recovery.save_copy(public, (ledger["owner_ssh_public_key"] + "\n").encode())
     if discover:
-        facts = verify_console(run, ledger, public, password)
+        facts = verify_console(run, ledger, public, password, refresh)
     else:
         manual = step == "verify-guest" and bool(args.ip and args.ssh_pin)
-        facts = record_guest(run, ledger, ip, pin, public, password, manual=manual)
+        facts = record_guest(run, ledger, ip, pin, public, password, manual=manual, expected_boot=expected_boot)
         require("pending_ssh_qr" not in ledger, "Resume verify-guest to finish the first-boot prompt.")
     if step == "verify-guest":
         print(f"Verified installed Ubuntu and encrypted root on server {server} for boot {facts['boot_id']}.")
         return
     require(sys.platform == "darwin", "Use the Linux/manual setup and pairing instructions.")
     if step == "together" and not facts["complete"]:
+        if refresh:
+            refresh()
         finish_setup(ip, pin, public, password, facts, args.together_api_key, args.ask_key)
     if step == "desktop":
         require(facts["complete"] is True, "Verify the completed guest setup before pairing Desktop.")
@@ -382,6 +402,8 @@ def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
     ledger.update(stage="setup-verified", tls_pin=tls)
     recovery.write_ledger(run, ledger)
     if step == "desktop":
+        if refresh:
+            refresh()
         profile = mac_desktop.PROFILE
         require(profile.is_file() and not profile.is_symlink(), "Initialize Desktop and inspect its settings.")
         if not any(mac_desktop.profile(profile.read_bytes()).get("externalGoosed", {}).values()):

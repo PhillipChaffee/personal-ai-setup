@@ -103,11 +103,19 @@ def resolve(revision: str, source: Path | None, cache: Path, local_only: bool) -
     return checkout
 
 
-def resume_credential(command: str, flags: list[str]) -> dict[str, str]:
+def selected_credentials(command: str, flags: list[str]) -> dict[str, str]:
     together = os.environ.pop("TOGETHER_API_KEY", None)
     enrollment = os.environ.pop("TS_AUTHKEY", None)
+    selector = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    if command == "apply":
+        selector.add_argument("--backup", type=Path, action="append")
+        selector.add_argument("--approve", action="append")
+        selector.add_argument("--ask-keys", action="store_true")
+        choice, other = selector.parse_known_args(flags)
+        if (not other and len(choice.approve or []) == len(choice.backup or []) == 1
+                and choice.backup[0].is_absolute()):
+            return {k: v for k, v in (("TS_AUTHKEY", enrollment), ("TOGETHER_API_KEY", together)) if v is not None}
     if command == "resume":
-        selector = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
         selector.add_argument("--step", action="append")
         choice, _ = selector.parse_known_args(flags)
         if choice.step == ["together"] and together is not None:
@@ -129,7 +137,7 @@ def main(direct: Path | None = None) -> None:
         # Dispatch detailed option help from the pinned runtime without needing a run.
         sys.argv.insert(2, ".")
     args = parser.parse_args()
-    credential = resume_credential(args.command, args.flags)
+    credential = selected_credentials(args.command, args.flags)
     source = args.checkout or direct
     if source is None and SKILL.relative_to(SKILL.parents[1]) == SLUG and (SKILL.parents[1] / ".git").exists():
         source = SKILL.parents[1]
@@ -153,7 +161,8 @@ def main(direct: Path | None = None) -> None:
             "sys.path.insert(0, str(Path(sys.argv.pop(1)).parent)); import netboot; netboot.cli()")
     env = os.environ.copy()
     # Older verified runtimes do not remove step credentials before starting children.
-    if script.with_name("netboot_credentials.py").is_file():
+    if script.with_name("netboot_credentials.py").is_file() and (
+            args.command == "resume" or script.with_name("netboot_install.py").is_file()):
         env.update(credential)
     env.pop("BRAIN_RECOVERY_SERVER_ID", None)
     if args.recovery_server is not None:

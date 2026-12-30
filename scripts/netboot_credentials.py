@@ -1,4 +1,4 @@
-"""Consume only the selected Terraform resume credential before starting children."""
+"""Remove service keys before starting children. Keep only the selected step or supervised setup inputs."""
 import argparse
 import os
 import re
@@ -14,6 +14,8 @@ PROMPTS = {
 
 
 def checked(name: str, value: str) -> str:
+    if value and value == os.environ.get("HCLOUD_TOKEN"):
+        raise SystemExit(f"Invalid {name}. Keep the project management credential separate.")
     if name == "TS_AUTHKEY" and AUTH_KEY.fullmatch(value):
         return value
     if name == "TOGETHER_API_KEY" and not value.startswith(("tskey-", "tgo_")):
@@ -45,8 +47,19 @@ return text returned of replyRecord
 def take(args: argparse.Namespace) -> None:
     together = os.environ.pop("TOGETHER_API_KEY", None)
     enrollment = os.environ.pop("TS_AUTHKEY", None)
+    if args.action == "apply" and args.backup is not None:
+        args.together_api_key = together
+        args.ts_authkey = enrollment
     if args.action == "resume":
         if args.step == "together":
             args.together_api_key = together
         elif args.step == "enroll":
             args.ts_authkey = enrollment
+
+
+def required(name: str, value: str | None, ask_keys: bool) -> str:
+    if value is not None:
+        return checked(name, value)
+    if ask_keys:
+        return ask(name)
+    raise SystemExit(f"Missing {name}. Supply it privately or authorize a masked prompt with --ask-keys.")

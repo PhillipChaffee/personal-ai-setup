@@ -319,7 +319,7 @@ class Prices(unittest.TestCase):
                              (Decimal("7.21"), Decimal("0.54"), "EUR"))
 
 
-class Cli(RunFixture):
+class ProvisioningFixture(RunFixture):
     """Use the real parser, renderer, ledger and lock with fake external commands."""
     PUBLIC = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIO5+LPS4Xj7gM3NmdCnN8F6drsTBHnV+IMyKLc1f1nHq"
 
@@ -437,6 +437,8 @@ class Cli(RunFixture):
         netboot.recovery.write_ledger(self.run, ledger)
         self.inventory["server"][0]["status"] = "off"
 
+
+class Cli(ProvisioningFixture):
     def test_only_requested_resume_credential_survives_parsing(self):
         self.awaiting_boot()
         together, enrollment = secrets.token_hex(), secrets.token_hex()

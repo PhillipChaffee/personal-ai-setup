@@ -215,7 +215,7 @@ def inspect_disk(run: Path, ledger: Ledger, frame: bytes) -> Ledger:
 
 def recover(ledger: Ledger, run: Path, server: int, backup: Path, read: Callable[[], bytes],
             submit: Callable[[str], None], consent: Callable[[str, int], bool] | str,
-            recheck: Callable[[], None]) -> tuple[str, int]:
+            recheck: Callable[[], None], *, lock_fd: int | None = None) -> tuple[str, int]:
     check_scope(ledger, server)
     require(backup.is_absolute() and not backup.resolve().is_relative_to(run.resolve()),
             "Choose a separate backup file outside the run directory.")
@@ -250,7 +250,7 @@ def recover(ledger: Ledger, run: Path, server: int, backup: Path, read: Callable
     copies = verify_copies(primary, backup, identity, cipher, payload)
     if observed == frame and callable(consent):
         require(consent(serial, size), "Disk erasure declined. No receipt submitted.")
-    with exclusive(run / "run.lock"):
+    with exclusive(run / "run.lock", lock_fd=lock_fd) as held:
         current = load_ledger(run)
         check_scope(current, server)
         require(current == ledger, "The project ledger changed during recovery.")
@@ -264,9 +264,14 @@ def recover(ledger: Ledger, run: Path, server: int, backup: Path, read: Callable
             require(observed == current_screen == frame, "The live installer session changed during recovery.")
             if not pending:
                 write_ledger(run, record)
+                ledger.update(record)
             submit(payload["receipt"])
             wait_ack(read, frame, ack)
-        write_ledger(run, record | {"stage": "disk-approved"})
+        verify_lock(run / "run.lock", held)
+        require(load_ledger(run) == ledger, "The run changed while awaiting the receipt acknowledgment.")
+        record["stage"] = "disk-approved"
+        write_ledger(run, record)
+        ledger.update(record)
     return serial, size
 
 
@@ -299,16 +304,42 @@ def load_ledger(run: Path) -> Ledger:
     return dict(fields)
 
 
+def _acquire(fd: int) -> None:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("Another operation owns this run. Resume after it finishes.") from None
+
+
+def verify_lock(path: Path, lock_fd: int) -> None:
+    """Prove the original description still exclusively locks the named regular file."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        status = os.fstat(fd)
+        require(stat.S_ISREG(status.st_mode) and status.st_nlink == 1
+                and os.path.samestat(status, os.fstat(lock_fd)), "The original run lock changed.")
+        # A fresh reader must conflict. Only the actual holder may reaffirm its exclusive lock.
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            _acquire(lock_fd)
+        else:
+            raise SystemExit("The original run lock is no longer held.")
+    finally:
+        os.close(fd)
+
+
 @contextmanager
-def exclusive(path: Path) -> Iterator[None]:
+def exclusive(path: Path, *, lock_fd: int | None = None) -> Iterator[int]:
+    if lock_fd is not None:
+        verify_lock(path, lock_fd)
+        yield lock_fd
+        return
     fd = os.open(path, os.O_CREAT | os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         require(stat.S_ISREG(os.fstat(fd).st_mode), "Expected a regular lock file.")
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise SystemExit("Another operation owns this run. Resume after it finishes.") from None
-        yield
+        _acquire(fd)
+        yield fd
     finally:
         os.close(fd)
 

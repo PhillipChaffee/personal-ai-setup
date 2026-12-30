@@ -86,3 +86,43 @@ resource "hcloud_server" "brain" {
     ignore_changes = [ssh_keys, user_data]
   }
 }
+
+variable "setup_desktop" {
+  type        = bool
+  default     = false
+  nullable    = false
+  description = "Require a verified Mac Desktop connection during the reviewed purchase."
+}
+
+# A failed pairing must never mark the server for replacement.
+resource "terraform_data" "desktop" {
+  count = var.setup_desktop ? 1 : 0
+  input = {
+    run_id = var.run_id
+    ids = {
+      "hcloud_firewall.brain" = tonumber(hcloud_firewall.brain.id)
+      "hcloud_ssh_key.brain"  = tonumber(hcloud_ssh_key.brain.id)
+      "hcloud_server.brain"   = tonumber(hcloud_server.brain.id)
+    }
+  }
+
+  provisioner "local-exec" {
+    interpreter = ["python3", "-IB", "-c"]
+    environment = {
+      BRAIN_REQUEST = jsonencode(self.input)
+      HCLOUD_TOKEN  = ""
+    }
+    command = <<-PY
+      import os, select, socket, sys, time
+      with socket.socket(socket.AF_UNIX) as stream:
+          stream.settimeout(10)
+          stream.connect(os.environ["BRAIN_SESSION"])
+          stream.sendall(os.environ["BRAIN_REQUEST"].encode() + b"\n")
+          deadline = time.monotonic() + 10800
+          while time.monotonic() < deadline:
+              if select.select([stream], [], [], 20)[0]:
+                  sys.exit(0 if stream.recv(3, socket.MSG_WAITALL) == b"OK\n" else 1)
+          sys.exit(1)
+    PY
+  }
+}
