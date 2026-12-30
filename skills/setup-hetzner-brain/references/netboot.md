@@ -32,7 +32,7 @@ Run `brain status "$RUN"`. Match project, run ID, numeric server, firewall, SSH 
 | Token lost or revoked | Preserve all records. Have an authorized project administrator reconcile the IDs independently before recovery or retirement. Charges can continue. |
 | Missing or invalid `runtime_rev` | Restore the original ledger backup for this project, run and server. Otherwise stop for review. Never guess or edit the revision. |
 | Interactive release `5fb8729` or `c8df6c8` | Use the [original private prompts](#older-runs-and-manual-recovery). Keep `TS_AUTHKEY` and `TOGETHER_API_KEY` out of old helpers. |
-| Run pinned to `8e56538` | Keep its `inspect-disk`, `unlock-console`, `--ask-key` and `--browser` options. Check prompts privately. This release lacks `inspect-console`. |
+| `8e56538`, `295d725` or current `1cf8072` | All three support `inspect-disk`, `unlock-console`, `--ask-key`, `--browser` and manual provider setup. On `8e56538` check prompts privately. It lacks `inspect-console`. |
 | Current install interrupted | Check [receipt evidence](#if-the-receipt-is-uncertain). Resume from the last proven step. Never repeat an uncertain submission. |
 | Previously verified guest | Follow [reboot and reconnect](#together-desktop-and-reboot) with its existing enrollment, pins and pairing. |
 
@@ -80,7 +80,7 @@ On interruption [reconcile the same run](#start-with-the-original-run). Only aft
 
 For a current `created` run, check all IDs, both addresses, the applied empty firewall and zero attached volumes. Use the private console exclusively.
 
-**Wait for each transition.** Poll `brain status "$RUN"` for `running` or `off`. Check prompts only on the current runtime (`295d725`) while `running` with no pending cloud write or interrupted SSH confirmation. Run `brain resume "$RUN" --step inspect-console`. It reads once without typing and returns one label.
+**Wait for each transition.** Poll `brain status "$RUN"` for `running` or `off`. Use the prompt check only on `1cf8072` or `295d725` while `running` with no pending cloud write or interrupted SSH confirmation. Run `brain resume "$RUN" --step inspect-console`. It reads once without typing and returns one label.
 
 | Stage and expected prompt | Wait for |
 | --- | --- |
@@ -90,6 +90,8 @@ For a current `created` run, check all IDs, both addresses, the applied empty fi
 | Same initial boot, SSH confirmation before `verify-guest` | `ssh` |
 
 On `waiting` or an expected power transition, repeat the check. Pause at most 30 seconds and return control between checks. Stop after 20 minutes per transition or immediately on any error, uncertainty or unexpected label, including a previous prompt. Preserve and [reconcile the original run](#start-with-the-original-run). Skip the probe for `receipt-pending`, `recheck-pending` and established connections. For a previously verified guest at `unlock-required`, check only for `unlock`.
+
+On `295d725`, `waiting` can persist when Ubuntu puts both `Mounting root file system` and `/scripts/local-top` before the unlock prompt on one line. Only the current reader recognizes that layout. At the wait limit, stop and reconcile the same run before [manual recovery](#older-runs-and-manual-recovery). Never change the pin or type on `waiting`.
 
 A label grants no permission. Each action must recheck its target and prompt. Never probe with an input step or repeat uncertain input, including a receipt, password, Tailscale key or Return.
 
@@ -175,7 +177,7 @@ sudo tailscale logout
 sudo tailscale up --hostname=ai-brain --ssh=false --qr --qr-format=large --timeout=10m --force-reauth
 ```
 
-For explicit browser recovery on `295d725` or `8e56538`, unset `TS_AUTHKEY`, omit `--ask-key` and use `brain resume "$RUN" --step enroll --browser` on a known fresh JOIN or the actual sign-in QR. The owner selects the Mac's active account and approves only this machine. Wait for sign-in to finish and confirm `Running` on the correct tailnet. Interactive releases use plain `--step enroll` at the sign-in QR.
+For explicit browser recovery on [releases with `--browser`](#start-with-the-original-run), unset `TS_AUTHKEY`, omit `--ask-key` and use `brain resume "$RUN" --step enroll --browser` on a known fresh JOIN or the actual sign-in QR. The owner selects the Mac's active account and approves only this machine. Wait for sign-in to finish and confirm `Running` on the correct tailnet. Interactive releases use plain `--step enroll` at the sign-in QR.
 
 **Resume stopped first boot.** Require inactive or failed `brain-setup.service`, no active first-boot or sign-in process and no completion marker. Run `sudo bash /opt/brain-setup/scripts/first-boot.sh` once in the private console. Enroll only if needed. If a manually restarted script shows the SSH QR, let it expire and use [independent guest proof](#verify-the-guest). Never run two copies.
 
@@ -216,7 +218,7 @@ Use these private owner actions for the original interactive releases or a recog
 2. After confirmed shutdown use `--step power-on`. For unfamiliar layouts stop automation, recheck status, target and keyboard layout. Only at a recognized empty encrypted-root prompt use `--step unlock` to display the LUKS value privately and have the owner type it there. Resolve any partial input first. Stop on an installer, shell, unknown prompt or failed unlock. Never automatically retry.
 3. On the original interactive releases use `--step enroll` for browser sign-in at the actual Tailscale QR. At an **empty** hidden Together prompt [stop setup](console.md#private-mac-prompts), finish any return prompt and wait for exit. For a confirmed `brainadmin` login or sudo prompt only, `--step admin-password` displays the password privately. Either password display disarms automatic unlock.
 4. Follow [independent guest proof](#verify-the-guest). Interactive releases then use `--step together` and `--step desktop` with the owner's private sudo and hidden provider prompts as needed. Reopen an existing pairing privately. If a prompt blocks recovery, cancel with Control-C, finish any return prompt and let the launcher release `run.lock` before checking status.
-5. On `295d725` or `8e56538` only, if manual provider setup is necessary on the verified guest, confirm first boot stopped and incomplete. Run `sudo bash /opt/brain-setup/scripts/first-boot.sh --manual` privately there. Use the hidden provider prompt. Recheck guest, setup and Desktop from the Mac.
+5. If the verified guest needs manual provider setup, check that [its release supports it](#start-with-the-original-run) and confirm first boot stopped and incomplete. Run `sudo bash /opt/brain-setup/scripts/first-boot.sh --manual` privately there. Use the hidden provider prompt. Recheck guest, setup and Desktop from the Mac.
 
 ## Retire a disposable trial
 
