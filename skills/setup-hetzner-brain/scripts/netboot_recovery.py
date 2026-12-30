@@ -214,13 +214,19 @@ def confirm_disk(offer: Ledger, refresh: Callable[[], None]) -> bool:
     """Only an empty line from the foreground owner after the disk is displayed permits erasure."""
     mac_prompt.require_owner_tty()
     fd = sys.stdin.fileno()
-    # Preserve a partial cancellation. Only discard queued input when refusing the operation.
     print(json.dumps(offer, indent=2), flush=True)
-    if select.select([fd], [], [], 0)[0]:
-        termios.tcflush(fd, termios.TCIFLUSH)
-        raise SystemExit("Pending input. Inspect the disk again before confirming.")
-    print("Press Return to ERASE this disk and install Ubuntu. Type anything else and Return to cancel.", flush=True)
     deadline = time.monotonic() + WAIT_SECONDS
+    # Consume only complete blank lines. Flushing here could turn a partial cancellation into approval.
+    warned = False
+    while select.select([fd], [], [], 0)[0]:
+        poll_delay(deadline)
+        if os.read(fd, 1) != b"\n":
+            termios.tcflush(fd, termios.TCIFLUSH)
+            raise SystemExit("Disk erasure cancelled by earlier input. No receipt submitted.")
+        if not warned:
+            print("Ignored early Return. Review the disk above and wait for the erase prompt.", flush=True)
+            warned = True
+    print("Press Return to ERASE this disk and install Ubuntu. Type anything else and Return to cancel.", flush=True)
     while not select.select([fd], [], [], poll_delay(deadline))[0]:
         poll_delay(deadline)
         refresh()
@@ -229,6 +235,7 @@ def confirm_disk(offer: Ledger, refresh: Callable[[], None]) -> bool:
     if os.read(fd, 2) != b"\n" or select.select([fd], [], [], 0)[0]:
         termios.tcflush(fd, termios.TCIFLUSH)
         raise SystemExit("Disk erasure declined or interrupted. No receipt submitted.")
+    print("Disk confirmation received. Rechecking the disk and both recovery copies.", flush=True)
     return True
 
 

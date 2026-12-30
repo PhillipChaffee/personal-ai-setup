@@ -78,7 +78,8 @@ netboot_recovery.confirm_disk({"server_id": 13, "disk_serial": "HC-42"}, lambda:
         result = subprocess.run(command, env=env, input=b"\n", capture_output=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn(b"HC-42", result.stdout)
-        cases = ((b"", b"cancel\n"), (b"", b"\n"), (b"", b"\n\n"), (b"cancel", b"\n"))
+        cases = ((b"", b"cancel\n"), (b"", b"\n"), (b"", b"\n\n"), (b"cancel", b"\n"),
+                 (b"\n", b"\n"), (b"\n\n", b"cancel\n"), (b"\ncancel", b"\n"))
         for pending, answer in cases:
             with self.subTest(pending=pending, answer=answer), ExitStack() as stack:
                 master, slave = os.openpty()
@@ -92,17 +93,22 @@ netboot_recovery.confirm_disk({"server_id": 13, "disk_serial": "HC-42"}, lambda:
                 prompt = b""
                 while b"to cancel." not in prompt:
                     self.assertTrue(select.select([master], [], [], 5)[0], prompt)
-                    prompt += os.read(master, 4096)
+                    chunk = os.read(master, 4096)
+                    self.assertTrue(chunk, prompt)
+                    prompt += chunk
                     self.assertLess(len(prompt), 4096)
                 self.assertIn(b"HC-42", prompt)
                 self.assertIn(b"Press Return", prompt)
+                if pending.startswith(b"\n"):
+                    self.assertIn(b"Ignored early Return", prompt)
+                self.assertIsNone(p.poll())
                 os.write(master, answer)
                 # A macOS terminal session can wait at exit until the master drains output.
                 deadline = time.monotonic() + 6
                 while p.poll() is None and time.monotonic() < deadline:
                     if select.select([master], [], [], 0.1)[0]:
                         os.read(master, 4096)
-                self.assertEqual(p.wait(timeout=2) == 0, not pending and answer == b"\n")
+                self.assertEqual(p.wait(timeout=2) == 0, not pending.strip(b"\n") and answer == b"\n")
 
 
 @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "Install age and age-keygen.")
@@ -152,10 +158,7 @@ class FreshInstall(unittest.TestCase):
         self.answer = {"ERASE": b"\n"}
         self.replace(post.mac_prompt, "require_owner_tty", lambda: None)
         self.replace(termios, "tcflush", lambda fd, control: None)
-        self.fresh_input()
-        self.output = io.StringIO()
-        self.replace(sys, "stdout", self.output)
-        self.replace(self.output, "flush", self.respond)
+        self.fresh_terminal()
         self.replace(sys, "platform", "darwin")
         self.replace(post.hetzner, "hcloud", self.cloud)
         self.replace(post.installer_console, "connection", lambda ticket: nullcontext(self.console))
@@ -177,7 +180,11 @@ class FreshInstall(unittest.TestCase):
         for module in (self.install, recovery, post, post.enrollment, post.installer_console):
             self.replace(module, "time", clock)
 
-    def fresh_input(self):
+    def fresh_terminal(self):
+        self.events.clear()
+        self.output = io.StringIO()
+        self.replace(sys, "stdout", self.output)
+        self.replace(self.output, "flush", self.respond)
         reader, writer = os.pipe()
         self.writer = self.stack.enter_context(os.fdopen(writer, "wb", buffering=0))
         self.replace(sys, "stdin", self.stack.enter_context(os.fdopen(reader)))
@@ -306,10 +313,31 @@ class FreshInstall(unittest.TestCase):
         self.assertEqual(self.events[-1], "verify-server")
 
     def test_preloaded_return_cannot_authorize_erasure(self):
-        self.writer.write(self.answer["ERASE"])
+        self.writer.write(b"\n")
+        self.answer["ERASE"] = None
         with self.assertRaises(SystemExit):
             self.complete()
-        self.assertFalse(self.inputs.backup.exists() or self.line or self.events)
+        self.assertEqual(self.events, ["ERASE"])
+        self.assertNotIn("Disk confirmation received", self.output.getvalue())
+        self.assertFalse(self.inputs.backup.exists() or self.line)
+
+    def test_early_return_requires_a_fresh_decision_on_the_same_apply(self):
+        self.writer.write(b"\n\n")
+        self.complete()
+        output = self.output.getvalue()
+        self.assertLess(output.index("Press Return to ERASE"), output.index("Disk confirmation received"))
+        self.assertLess(output.index("Disk confirmation received"), output.index("Both recovery copies verified"))
+        self.assertEqual(self.events[:2], ["ERASE", "receipt"])
+        self.assertEqual(self.ledger["stage"], "setup-verified")
+
+    def test_queued_cancellation_is_never_discarded_as_an_early_return(self):
+        for pending in (b"cancel\n", b"\ncancel\n", b" \n"):
+            with self.subTest(pending=pending):
+                self.fresh_terminal()
+                self.writer.write(pending)
+                with self.assertRaises(SystemExit):
+                    self.complete()
+                self.assertFalse(self.inputs.backup.exists() or self.line or self.events)
 
     def test_eof_after_the_offer_is_a_cancellation(self):
         self.answer["ERASE"] = None
@@ -321,8 +349,7 @@ class FreshInstall(unittest.TestCase):
     def test_typed_or_extra_erase_never_sends_a_receipt(self):
         for response in (b"yes\n", b"ERASE " + secrets.token_hex(32).encode() + b"\n", b"\n\n", b" \n"):
             with self.subTest(response=response):
-                self.fresh_input()
-                self.events.clear()
+                self.fresh_terminal()
                 self.answer["ERASE"] = response
                 with self.assertRaises(SystemExit):
                     self.complete()
