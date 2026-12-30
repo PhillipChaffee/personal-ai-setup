@@ -187,3 +187,19 @@ Destroy used the run's original state. By 22:14:42 UTC all nine categories again
 The owner confirmed removal after being asked about both registrations. The Mac found no match for the trial peer's ID or IP and zero `ai-brain` peers. The other account's device list was not independently inspected.
 
 For a separately installed skill, keep the signed runtime commit reachable from a durable official ref. Until available, use a [clean local checkout containing the pin](../skills/setup-hetzner-brain/references/netboot.md#run-the-pinned-launcher).
+
+### Unattended setup and retirement on December 30, 2026
+
+Two consecutive Helsinki CPX42 trials cost an estimated USD 0.2248 including IPv4 (USD 0.1124 per started hour, one each). Neither trial queried invoices or sent paid chat. The owner’s three Desktop messages were on December 29.
+
+**00:25–00:52 UTC.** Terraform received the authorized CLI token privately. Two masked Mac dialogs collected Tailscale and Together keys in memory before purchase. Enrollment and setup required no browser sign-in, Terminal, password entry or manual guest interaction. The driver independently checked the disk and supplied its exact digest to `--approve-disk`. Both recovery copies decrypted and matched before acknowledgment, installation and shutdown.
+
+Runtime `295d725` waited on both boots. Ubuntu printed two messages before the unlock prompt. A trial-only reader matching signed `1cf8072` accepted two additional font digests and recognized the full 106-column line in two matching frames per boot. Each boot took one unlock.
+
+After sealed Tailscale enrollment, the Mac verified the QR host key and boot. Pinned SSH confirmed encrypted root and swap. The stored root-only Together key matched the input. No staging files remained. Authenticated ACP and Desktop 1.50.1 connectivity to Goose 1.51.0 passed after pairing, relaunch, repeated setup and reboot with unchanged pairing and pins.
+
+Transport checks rejected incorrect certificates and pairing keys. UI warnings went untested. Public IPv4 and IPv6 probes to ports 22 and 3284 timed out with working controls. Both installed boots had zero failed systemd units. Scans found none of seven trial values across 14 files and 17 extracted items. Terraform’s final plan showed three unchanged resources.
+
+**00:53:59–01:10 UTC.** Unmodified `1cf8072`, pinned by `a9dafc3`, installed Ubuntu, recognized the same prompt and reached the authenticated join request after one unlock. Testing stopped before credentials, enrollment or pairing.
+
+Both teardowns restored nine empty inventory categories and zero Terraform resources. Both primary IPs, trial keys and recovery copies were gone. The first teardown restored the empty Desktop backend. Despite a server-only logout request, the first peer remained listed offline and expired immediately after teardown. Deletion was unverified.
