@@ -227,7 +227,22 @@ The Mac ran macOS 26.6.1 on ARM64, Python 3.13.3, Terraform 1.16.2, hcloud provi
 
 The owner chose to confirm the disk personally and configure Desktop independently. Signed runtime `2a1effa` and portable guide `23d9a13` keep one Terraform apply open through authenticated server verification. The launcher leaves local apps and profiles alone. The previous Desktop and model results apply only to the earlier trial.
 
-**Live check before the fix.** Server `183713191` reached the correct disk offer. The terminal reported pending input. Runtime `a7e5bc4` stopped before saving either recovery copy or submitting a receipt. The trial wrapper verified teardown at 04:02 UTC. Terraform state was empty and all nine inventory categories returned to zero. The exact input was never recorded. An early Return reproduced that failure in a disposable terminal. The fix ignores only complete blank lines already available at the disk check. It preserves a partially typed cancellation and requires a fresh Return after the prompt. The fixed release still needs a live run through owner confirmation and server verification.
+**Live check before the fix.** Server `183713191` reached the correct disk offer. The terminal reported pending input. Runtime `a7e5bc4` stopped before saving either recovery copy or submitting a receipt. The trial wrapper verified teardown at 04:02 UTC. Terraform state was empty and all nine inventory categories returned to zero. The exact input was never recorded. An early Return reproduced that failure in a disposable terminal. The fix ignores only complete blank lines already available at the disk check. It preserves a partially typed cancellation and requires a fresh Return after the prompt.
+
+**Live result after the fix.** On December 30 the owner ran the launcher in an existing private Mac terminal. One Terraform apply reached `setup-verified` on a new Helsinki CPX42. The trial used no Desktop automation, local profile changes, browser prompts or paid messages.
+
+| UTC | What the trial verified |
+| --- | --- |
+| 06:15–06:17 | Two missing service keys were entered at hidden prompts before purchase. Run `qual-8f4005c90113` used signed runtime `2a1effa` and saved plan `a667ff4b3508`. Terraform created server `183732656`, a deny-inbound firewall and a temporary SSH key. The quoted cost including IPv4 was USD 0.1124 per started hour plus excess traffic. |
+| 06:26 | The owner pressed Return at the disk prompt. The run, server, disk serial `138778526`, size 327,684,194,304 bytes and full offer digest matched the displayed decision. The two recovery files decrypted and matched. The installer acknowledged the receipt. |
+| 06:36–06:39 | The launcher observed shutdown before powering on the same machine. One unlock and one Tailscale enrollment reached the verified SSH host. Ubuntu 24.04 booted from the approved disk with encrypted root and swap. The owner never had to enter a disk or Ubuntu password. |
+| 06:40 | The original Terraform writer held the state lock through server setup. The launcher checked the Together configuration, both private listeners and the pinned TLS certificate, authenticated an ACP `initialize` request and exited successfully. Public TCP 22 and 3284 timed out over IPv4 and IPv6 during installation and with Goose running. Same-family outbound controls succeeded. |
+| 06:41 | A separate `verify-server` check matched the boot ID, Tailscale identity and IP, SSH and TLS fingerprints, and pairing key digest. The credential directory was root-owned with mode 0700 and both files were root-owned with mode 0600. The next plan reported three unchanged cloud resources and an unchanged setup record. |
+| 06:41–06:43 | The wrapper requested logout on the verified guest and ran a separate approved destroy. Terraform state and all nine inventory categories returned to empty, including both primary IPs. The disposable SSH agent, test keys and encrypted copies were removed. |
+
+**Separate tailnet check.** After logout, the Mac initially listed the exact trial device as offline and expired. That established disconnection. [Verify the recorded device ID and address separately](../skills/setup-hetzner-brain/references/netboot.md#retire-a-disposable-trial) before reporting removal. Terraform manages the Hetzner resources only.
+
+The trial scanned five local files and seven plan members. It found no matches for the generated passwords, receipt or checked service-key and private-key patterns. The connection test establishes server authentication. It leaves Desktop pairing, model access and quota untested.
 
 | Check | Result |
 | --- | --- |
