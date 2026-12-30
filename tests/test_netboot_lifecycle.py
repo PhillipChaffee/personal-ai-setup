@@ -14,6 +14,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,35 +26,62 @@ def state(*entries):
     return {netboot.ADDRESSES[key]: value for key, value in entries}
 
 
-def unlock_screen():
-    # Ubuntu Fixed16, "Please unlock disk brain-crypt:" only, one byte per cell per row.
-    glyphs = bytes.fromhex(
-        "00000000000000000000000000000000000000000000000000000000000000"
-        "00000000000000000000000000000000000000000000000000000000000000"
-        "00000000000000000000000000000000000000000000000000000000000000"
-        "00180000000000000018000040000208004000400000080000000000000000"
-        "7c080000000000000008000040000208004000400000080000000000001000"
-        "42080000000000000008000040000200004000400000000000000000001000"
-        "42083c3c3c3c00425c083c3c44003a183c44005c5c3c185c003c5c425c1018"
-        "42084242424200426208424248004608424800626242086200426242627c18"
-        "7c084202404200424208424050004208405000424202084200404242421000"
-        "40087e3e307e0042420842406000420830600042403e08423c404042421000"
-        "400840420c40004242084240500042080c5000424042084200404042421000"
-        "40084042024000424208424048004208024800424042084200404026421018"
-        "4008424642420046420842424400460842440062404608420042401a621018"
-        "403e3c3a3c3c003a423e3c3c42003a3e3c42005c403a3e42003c40025c0c00"
-        "00000000000000000000000000000000000000000000000000000002400000"
-        "0000000000000000000000000000000000000000000000000000003c400000")
+# Ubuntu Lat15-{Fixed16,VGA16}.psf.gz. Only the 16 scan lines of the public text
+# "Begin: Running /scripts/local-top ... Please unlock disk brain-crypt:".
+# Each byte is one 8-pixel character row. Prefix and cursor vary independently.
+UNLOCK_ROWS = {
+    "Fixed16": (
+        "78dadd92bd8ac3301084179142850b95e22a5757bb0c6231cb608ccb7b0015879ec3e4d96fa42871724975e5093cb396763f"
+        "fd8afcb7e6df79ec5f6ff17013e7297614c87e8df75eec9a879a770d7ad6c3042f90206875346908d7bb7f41f00c912b44ee"
+        "104d314701728e39c949951ef4e4559510cd1dc25f1564fa22295272d69845337288c0e24b8594e2cb229e812f3b3c034ebf"
+        "a374087f211c0336593da514f8c21e943dee84702f7bad012166f4608418b714807e26704608c7ec8bc82a702c34d6713b97"
+        "06d93a244c66844c81d9b3d71bc4fc659e2e57c837211385e350ce592176ae90a541ce128606192a04c74acc1b063b563250"
+        "ea92e506193d62878c32ba0671e32bc475c84688dbee904fd483d50ac15a13b4eed17c091460ad90223146426a82acf58097"
+        "7ab08b14a311f55142dc15336743029d64559bf340514db30cbce2069935f18a13d80d4933255b62a19acbc3fd9dc9f1e41e"
+        "ded173fcb6b996a14787fe01a2ccf8019f6568cf"),
+    "VGA16": (
+        "78dacd93a18ec3300c86ad81a18041833d44d114d08709322a8e0aacd31e2dc8288f1030345c78a0aaee5f9aad9b4eba49a7"
+        "031729b6f3c7feea3629d17f193311afae7aaafe40e4e9360ff72cdf02f80b1d19e6f2283890acb1bc40ba7551833a64dba3"
+        "408e61c2a3a0abd558494bda3579f7238456481b1d8b465f00c9a5f81269af0a3feb9e5547a6594b83e8a84ab94016ea3dcc"
+        "58465f488b9599d532a30dcd222c999c5964e9ccb16152676b8bca861dca0279a0816f263a145a34c1eb2c153234088704df"
+        "05664bcacb1d1278d1b054481a297318494459962415922a441aa4f32900e23b64e7ad93c029fbb4413c20e15698c203c20f"
+        "487015e2c277886b900110373c4358ec0592cc003959c2cb037202841927ca96efdf440081592106c88967d51e4fbb46915e"
+        "94ceaa53af473df7aab1a7238ee40681161146817ca5d8c3e81451a8d3871ed1aadbae6f0bc3d38d0eefaefcbe66e44dc8bf"
+        "80b89a316e420ba7a79ce91de473faa3bff80b2d9fcfc3"),
+}
+
+
+def unlock_screen(font="Fixed16", prefix=False, cursor=False):
+    rows = zlib.decompress(bytes.fromhex(UNLOCK_ROWS[font]))
     frame = bytearray(1280*800*2)
-    for i, bits in enumerate(glyphs):
-        offset = ((784 + i//31)*1280 + (i%31)*8)*2
-        for pixel in range(8):
-            if bits & (128 >> pixel):
-                frame[offset + 2*pixel:offset + 2*pixel + 2] = b"\xff\xff"
+    for y in range(16):
+        line = rows[y*69:(y+1)*69]
+        if not prefix:
+            line = line[-31:]
+        if cursor and y >= 14:
+            line += b"\x00\xff"
+        for x, bits in enumerate(line):
+            offset = ((784 + y)*1280 + x*8)*2
+            for pixel in range(8):
+                if bits & (128 >> pixel):
+                    frame[offset + 2*pixel:offset + 2*pixel + 2] = b"\xff\xff"
     return bytes(frame)
 
 
+def qr_screen(*frames):
+    from PIL import Image
+    import zxingcpp as z
+
+    screen = Image.new("L", (1280, 800))
+    for i, frame in enumerate(frames):
+        code = z.create_barcode(frame, z.BarcodeFormat.QRCode)
+        tile = Image.fromarray(z.write_barcode_to_image(code, scale=5))
+        screen.paste(tile, (i*640, 0))
+    return Image.merge("LA", (screen, screen)).tobytes()  # Black or white BGR16 pixels.
+
+
 UNLOCK_TOOLS = shutil.which("age") and shutil.which("age-keygen") and importlib.util.find_spec("PIL")
+INSPECT_TOOLS = UNLOCK_TOOLS and importlib.util.find_spec("zxingcpp")
 
 
 class RunFixture(unittest.TestCase):
@@ -393,7 +421,8 @@ class Cli(RunFixture):
         self.awaiting_boot()
         together, enrollment = secrets.token_hex(), secrets.token_hex()
         for action, step in [("plan", ""), ("status", ""), ("apply", ""), ("destroy", ""),
-                             ("resume", "together"), ("resume", "desktop"), ("resume", "enroll")]:
+                             ("resume", "together"), ("resume", "desktop"), ("resume", "enroll"),
+                             ("resume", "inspect-console")]:
             os.environ.update(TOGETHER_API_KEY=together, TS_AUTHKEY=enrollment)
             flags = ["--step", step] if step else (["--approve", "unused"] if action == "apply" else [])
             with self.subTest(action=action, step=step), patch.object(netboot, "operate") as operate:
@@ -633,6 +662,8 @@ class Cli(RunFixture):
                             ("recover", backup + approve + approve), ("recover", backup + backup + approve),
                             ("recover", ("--step", "recover", *backup, *approve)), ("recover", ("--ip", "100.64.0.1")),
                             ("inspect-disk", backup + approve), ("unlock-console", approve),
+                            ("inspect-console", ("--ask-key",)), ("inspect-console", ("--browser",)),
+                            ("inspect-console", backup + approve), ("inspect-console", ("--ip", "100.64.0.8")),
                             ("inspect-disk", ("--browser",)), ("unlock-console", ("--ssh-pin", "x"))):
             with self.subTest(step=step, flags=flags), patch.object(netboot, "tf", side_effect=AssertionError), \
                     redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -641,6 +672,140 @@ class Cli(RunFixture):
     def power_on(self):
         self.server["status"] = "off"
         self.cli("resume", "--step", "power-on")
+
+    def assert_inspection(self, expected):
+        before = netboot.recovery.load_ledger(self.run)
+        with redirect_stderr(io.StringIO()) as errors:
+            try:
+                output = self.cli("resume", "--step", "inspect-console")
+            except SystemExit:
+                self.fail(f"Missing passive console signal {expected}")
+        self.assertEqual((output, errors.getvalue()), (expected + "\n", ""))
+        self.assertEqual(netboot.recovery.load_ledger(self.run), before | {"power": "running"})
+
+    def assert_signal(self, pixels, expected):
+        self.console.frame.reset_mock()
+        self.console.frame.return_value = pixels
+        self.keys.clear()
+        self.assert_inspection(expected)
+        self.console.frame.assert_called_once_with(800, complete=True)
+        self.assertEqual(self.keys, [])
+
+    @contextmanager
+    def rfb(self, size, *frames):
+        from contextlib import nullcontext
+        import struct
+        from unittest.mock import Mock
+
+        module = netboot.postboot.installer_console
+        socket = Mock()
+        header = b"RFB 003.008\n\x01\x01" + bytes(4) + struct.pack(">HH", *size) + bytes(20)
+        socket.recv.side_effect = [header, *frames]
+        with patch.object(module, "connection", return_value=nullcontext(module.Console(socket))):
+            yield socket
+        self.assertFalse(any(call.args[0][0] == 4 for call in socket.send.call_args_list))
+
+    @unittest.skipUnless(UNLOCK_TOOLS, "age tools and Pillow required")
+    def test_inspect_console_waits_without_requesting_pixels_at_early_boot_sizes(self):
+        self.console_fixture("disk-approved")
+        self.power_on()
+        for size in ((720, 400), (1024, 768)):
+            with self.subTest(size=size), self.rfb(size) as socket:
+                self.assert_inspection("waiting")
+                with self.assertRaises(SystemExit):
+                    self.cli("resume", "--step", "unlock-console")
+                self.assertFalse(any(call.args[0][0] == 3 for call in socket.send.call_args_list))
+        self.assertEqual(netboot.recovery.load_ledger(self.run)["unlock_console"], "armed")
+
+    @unittest.skipUnless(INSPECT_TOOLS, "age tools, Pillow and zxing-cpp required")
+    def test_inspect_console_offer_is_verified_without_saving_or_acknowledging(self):
+        self.console_fixture("created")
+        files = set(self.run.rglob("*"))
+        self.assert_signal(qr_screen(), "waiting")
+        self.assert_signal(qr_screen(self.frame), "offer")
+        for wrong in (b"BRAIN-NETBOOT/1 " + bytes(32) + self.cipher, self.frame[:-8]):
+            self.console.frame.return_value = qr_screen(wrong)
+            with self.assertRaises(SystemExit):
+                self.cli("resume", "--step", "inspect-console")
+        self.assertEqual(set(self.run.rglob("*")), files)
+        self.assertFalse(self.backup.exists() or self.keys)
+
+    @unittest.skipUnless(INSPECT_TOOLS, "age tools, Pillow and zxing-cpp required")
+    def test_inspect_console_then_unlock_checks_both_fonts_prefixes_and_cursors(self):
+        self.console_fixture("disk-approved")
+        self.power_on()
+        armed = netboot.recovery.load_ledger(self.run)
+        for font in ("Fixed16", "VGA16"):
+            for prefix in (False, True):
+                for cursor in (False, True):
+                    with self.subTest(font=font, prefix=prefix, cursor=cursor):
+                        netboot.recovery.write_ledger(self.run, armed)
+                        self.assert_signal(unlock_screen(font, prefix, cursor), "unlock")
+                        self.console.frame.reset_mock()
+                        self.cli("resume", "--step", "unlock-console")
+                        self.assertEqual(self.console.frame.call_count, 2)
+                        self.assertEqual(self.keys, [*[ord("1")]*48, 65293])
+                        self.assertEqual(netboot.recovery.load_ledger(self.run)["unlock_console"], "attempted")
+
+    @unittest.skipUnless(INSPECT_TOOLS, "age tools, Pillow and zxing-cpp required")
+    def test_inspect_console_unlock_requires_a_fresh_guard_even_on_subsequent_boot(self):
+        self.console_fixture("unlock-required")
+        ledger = netboot.recovery.load_ledger(self.run)
+        ledger.update(tailnet_ip=self.ip, ssh_pin=self.pin, desktop_paired=True)
+        netboot.recovery.write_ledger(self.run, ledger)
+        self.assert_signal(unlock_screen(), "waiting")
+        self.power_on()
+        self.assert_signal(qr_screen(), "waiting")
+        self.assert_signal(unlock_screen(), "unlock")
+        armed = netboot.recovery.load_ledger(self.run)
+        netboot.recovery.write_ledger(self.run, armed | {"unlock_console": "attempted"})
+        self.assert_signal(unlock_screen(), "waiting")
+
+    @unittest.skipUnless(INSPECT_TOOLS, "age tools, Pillow and zxing-cpp required")
+    def test_inspect_console_only_recognizes_one_bound_initial_request(self):
+        self.enrollment_fixture()
+        self.console.size = (1280, 800)
+        ledger = netboot.recovery.load_ledger(self.run)
+        netboot.recovery.write_ledger(self.run, ledger | {"unlock_console": "attempted"})
+        self.assert_signal(unlock_screen(), "waiting")
+        self.assert_signal(qr_screen(self.join), "join")
+        self.assert_signal(qr_screen(self.join), "join")
+        self.assert_signal(qr_screen(self.frame), "ssh")
+        self.assert_signal(qr_screen(b"https://login.tailscale.com/a/private-canary"), "waiting")
+        for frames in ((self.frame, self.join), (self.join + b"\n",), (self.frame + b"\xff",),
+                       (self.frame.replace(self.ip.encode(), b"192.0.2.1"),),
+                       (self.join.replace(self.binding.encode(), b"0"*32),),
+                       (self.frame.replace(self.binding.encode(), b"0"*32),)):
+            self.console.frame.return_value = qr_screen(*frames)
+            with self.subTest(count=len(frames)), self.assertRaises(SystemExit):
+                self.cli("resume", "--step", "inspect-console")
+        self.browser.assert_not_called()
+        self.assertEqual(self.keys, [])
+
+    @unittest.skipUnless(INSPECT_TOOLS, "age tools, Pillow and zxing-cpp required")
+    def test_inspect_console_rejects_unsafe_states_and_cloud_changes_before_reading(self):
+        self.console_fixture("disk-approved")
+        self.power_on()
+        self.cli("status")
+        armed = netboot.recovery.load_ledger(self.run)
+        self.console.frame.return_value = unlock_screen()
+        for change in (dict(stage="planned"), dict(stage="receipt-pending"), dict(stage="recheck-pending"),
+                       dict(stage="desktop-verified", boot_id="preserve"), dict(pending_ssh_qr={}),
+                       dict(write_pending="apply"), dict(write_pending="destroy"), dict(server_id=11),
+                       dict(method="optical"), dict(runtime_rev="0"*40), dict(project_binding="0"*64)):
+            netboot.recovery.write_ledger(self.run, armed | change)
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                self.cli("resume", "--step", "inspect-console")
+            self.assertEqual(netboot.recovery.load_ledger(self.run), armed | change)
+        netboot.recovery.write_ledger(self.run, armed)
+        for change in (dict(volumes=[11]), dict(status="starting"), dict(status="off")):
+            with patch.dict(self.server, change), self.assertRaises(SystemExit):
+                self.cli("resume", "--step", "inspect-console")
+        self.assertNotIn("unlock_console", netboot.recovery.load_ledger(self.run))
+        with patch.dict(self.inventory["firewall"][0], rules=[{}]), self.assertRaises(SystemExit):
+            self.cli("resume", "--step", "inspect-console")
+        self.console.frame.assert_not_called()
+        self.assertEqual(self.keys, [])
 
     @unittest.skipUnless(UNLOCK_TOOLS, "age tools and Pillow required")
     def test_console_unlock_once_per_observed_power_on_until_guest_proof(self):
@@ -728,8 +893,6 @@ class Cli(RunFixture):
     @unittest.skipUnless(UNLOCK_TOOLS, "age tools and Pillow required")
     def test_both_full_screen_reads_must_show_the_exact_final_empty_prompt(self):
         import struct
-        from contextlib import nullcontext
-        from unittest.mock import Mock
 
         self.console_fixture("disk-approved")
         self.power_on()
@@ -746,14 +909,10 @@ class Cli(RunFixture):
                 self.cli("resume", "--step", "unlock-console")
         self.assertEqual(self.keys, [])
         # A partial RFB rectangle paints the right label but omits all preceding rows.
-        module = netboot.postboot.installer_console
-        socket = Mock()
-        header = b"RFB 003.008\n\x01\x01" + bytes(4) + struct.pack(">HH", 1280, 800) + bytes(20)
         partial = struct.pack(">BxHHHHHI", 0, 1, 0, 784, 1280, 16, 0) + prompt[-last:]
-        socket.recv.side_effect = [header, partial, partial]
-        with patch.object(module, "connection", return_value=nullcontext(module.Console(socket))), self.assertRaises(SystemExit):
-            self.cli("resume", "--step", "unlock-console")
-        self.assertFalse(any(call.args[0][0] == 4 for call in socket.send.call_args_list))
+        for step in ("inspect-console", "unlock-console"):
+            with self.rfb((1280, 800), partial, partial), self.assertRaises(SystemExit):
+                self.cli("resume", "--step", step)
 
     def enrollment_fixture(self):
         from contextlib import nullcontext

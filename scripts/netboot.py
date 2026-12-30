@@ -448,8 +448,11 @@ def operate(action: str, args: argparse.Namespace, run: Path, ledger: Json) -> N
     require(revision == runtime.git(ROOT, "rev-parse", "HEAD"), "Select the recorded runtime revision.")
     check_project(ledger)
     if action == "resume":
-        if args.step in ("inspect-disk", "recover", "power-on", "unlock-console"):
+        if args.step in ("inspect-console", "inspect-disk", "recover", "power-on", "unlock-console"):
             require(ledger.get("write_pending") is None, "Use status to reconcile the pending cloud write first.")
+        if args.step == "inspect-console":
+            require(ledger["stage"] in ("created", "disk-approved", "unlock-required"),
+                    "Inspect only the active installer or an unverified boot. Check status.")
         postboot.begin_recheck(run, ledger, args.step)
     setup_module(run, ledger)
     selecting = action == "plan" or (action == "destroy" and not args.approve)

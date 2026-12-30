@@ -60,6 +60,11 @@ def submit(console: installer_console.Console, frame: bytes, recipient: str, key
     print("Encrypted enrollment submitted once. Wait for the SSH QR, then use verify-guest.")
 
 
+def join_request(frame: bytes, ledger: Json) -> re.Match[str] | None:
+    return re.fullmatch(rf"BRAIN-JOIN/1 {binding(ledger)} (age1[023456789acdefghjklmnpqrstuvwxyz]{{58}})",
+                        frame.decode("ascii"))
+
+
 def enroll(ledger: Json, key: str | None, browser: bool, ask_key: bool = False) -> None:
     require_initial(ledger)
     if browser:
@@ -70,8 +75,7 @@ def enroll(ledger: Json, key: str | None, browser: bool, ask_key: bool = False) 
         require(ask_key, "Supply a one-use TS_AUTHKEY privately, choose --ask-key or choose --browser.")
     with installer_console.connection(hetzner.hcloud("server", "request-console", ledger["server_id"])) as console:
         frame = installer_console.read_qr(console)
-        request = re.fullmatch(rf"BRAIN-JOIN/1 {binding(ledger)} (age1[023456789acdefghjklmnpqrstuvwxyz]{{58}})",
-                               frame.decode("ascii"))
+        request = join_request(frame, ledger)
         if browser:
             if request:
                 unchanged(console, frame)
@@ -91,17 +95,22 @@ def enroll(ledger: Json, key: str | None, browser: bool, ask_key: bool = False) 
         submit(console, frame, request[1], key)
 
 
-def ssh_offer(console: installer_console.Console, ledger: Json) -> tuple[bytes, str, str, str]:
-    frame = installer_console.read_qr(console)
+def parse_ssh(frame: bytes, ledger: Json) -> tuple[str, str, str, str]:
     offer = re.fullmatch(rf"BRAIN-SSH/1 {binding(ledger)} "
                          r"([0-9a-f]{16}) ([A-Za-z0-9]{1,32}) ([0-9.]{7,15}) ([A-Za-z0-9+/]{43})",
                          frame.decode("ascii"))
     if not offer:
         raise SystemExit("Expected an SSH QR for this installed server.")
     boot_tag, node, ip, pin = offer.groups()
+    return boot_tag, node, ip, "SHA256:" + pin
+
+
+def ssh_offer(console: installer_console.Console, ledger: Json) -> tuple[bytes, str, str, str]:
+    frame = installer_console.read_qr(console)
+    boot_tag, node, ip, pin = parse_ssh(frame, ledger)
     status = json.loads(mac_desktop.capture("tailscale", "status", "--json"))
     mac_desktop.require_peer(status, ip)
     matches = [peer for peer in status["Peer"].values()
                if peer.get("ID") == node or peer.get("HostName") == "ai-brain" and peer.get("Online") is True]
     require(len(matches) == 1 and matches[0].get("ID") == node, "Verify the exact peer on the Mac's tailnet.")
-    return frame, ip, "SHA256:" + pin, boot_tag
+    return frame, ip, pin, boot_tag

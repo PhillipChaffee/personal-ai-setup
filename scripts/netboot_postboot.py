@@ -24,7 +24,7 @@ import netboot_recovery as recovery  # noqa: E402
 
 Json = dict[str, Any]
 require = recovery.require
-STEPS = ("inspect-disk", "recover", "power-on", "unlock-console", "unlock", "admin-password",
+STEPS = ("inspect-console", "inspect-disk", "recover", "power-on", "unlock-console", "unlock", "admin-password",
          "enroll", "verify-guest", "together", "desktop")
 VERIFIED = ("installed", "setup-verified", "desktop-verified")
 RECHECK_PENDING = "recheck-pending"
@@ -55,14 +55,50 @@ def awaiting_unlock(ledger: Json) -> bool:
             and ledger.get("write_pending") is None and ledger.get("boot_id") is None and "pending_ssh_qr" not in ledger)
 
 
-def unlock_console(run: Path, ledger: Json) -> None:
-    # Echo is disabled. Pixels alone cannot distinguish an empty input buffer from a partial attempt.
-    require(awaiting_unlock(ledger) and ledger.get("power") == "running" and ledger.get("unlock_console") == "armed",
-            "Use --step unlock manually unless this run just powered on the approved disk without an earlier attempt.")
+def require_boot_target(ledger: Json) -> None:
+    require(awaiting_unlock(ledger), "Expected the approved disk or a fresh boot of the original server.")
     if ledger["stage"] == "disk-approved":
         enrollment.require_initial(ledger)
     else:
         endpoint(None, None, ledger)
+
+
+def inspect_console(run: Path, ledger: Json) -> str:
+    """Classify a single complete frame. Each active step must verify its own prompt again."""
+    require(ledger.get("power") == "running", "Wait for the running server. Check status.")
+    stage = ledger["stage"]
+    if stage == "created":
+        recovery.check_scope(ledger, ledger["server_id"])
+    else:
+        require_boot_target(ledger)
+    with installer_console.connection(hetzner.hcloud("server", "request-console", ledger["server_id"])) as console:
+        if console.size in ((720, 400), (1024, 768)):
+            return "waiting"
+        pixels = console.frame(800, complete=True)
+        frame = installer_console.decode_qr(console.size, pixels, allow_blank=True)
+        if not frame:
+            if (stage != "created" and ledger.get("unlock_console") == "armed"
+                    and installer_console.unlock_prompt(console.size, pixels)):
+                return "unlock"
+            return "waiting"
+        if stage == "created":
+            recovery.inspect_disk(run, ledger, frame)
+            return "offer"
+        if stage != "disk-approved" or frame.startswith(b"https://"):
+            return "waiting"
+        require(frame.isascii(), "Unrecognized first-boot QR. Inspect the private console.")
+        if enrollment.join_request(frame, ledger):
+            return "join"
+        _, _, ip, pin = enrollment.parse_ssh(frame, ledger)
+        endpoint(ip, pin, ledger)
+        return "ssh"
+
+
+def unlock_console(run: Path, ledger: Json) -> None:
+    # Echo is disabled. Pixels alone cannot distinguish an empty input buffer from a partial attempt.
+    require(ledger.get("power") == "running" and ledger.get("unlock_console") == "armed",
+            "Use --step unlock manually unless this run just powered on the approved disk without an earlier attempt.")
+    require_boot_target(ledger)
     password = read_copies(run, ledger)["luks_password"]
     try:
         with installer_console.connection(hetzner.hcloud("server", "request-console", ledger["server_id"])) as console:
@@ -269,6 +305,9 @@ def verify_setup(ip: str, pin: str, public: Path, password: str, boot_id: str) -
 
 def postboot(run: Path, ledger: Json, args: argparse.Namespace) -> None:
     step, server = args.step, ledger["server_id"]
+    if step == "inspect-console":
+        print(inspect_console(run, ledger))
+        return
     if step in ("inspect-disk", "recover"):
         recovery.check_scope(ledger, server)
         require(ledger.get("power") == "running", "Wait for the running installer.")
