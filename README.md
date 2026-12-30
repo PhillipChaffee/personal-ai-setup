@@ -16,15 +16,15 @@ Your model provider receives the messages and code included in each request.
 
 ## Get started
 
-For agent-assisted setup from a Mac, use the [Hetzner brain skill](skills/setup-hetzner-brain/SKILL.md). It stops for private prompts and disk confirmation. The manual alternative follows.
+For a fresh Helsinki CPX42, use the [Hetzner brain skill](skills/setup-hetzner-brain/SKILL.md) on your Mac. [Prepare the keys](skills/setup-hetzner-brain/references/netboot.md#fresh-purchase) and review the purchase. Run the launcher in your private terminal. **Check the displayed disk and press Return once** to authorize erasure.
 
-1. Install Tailscale and [Goose Desktop 1.50.1](https://github.com/aaif-goose/goose/releases/tag/v1.50.1) on your Mac.
-2. [Set up the brain](docs/setup.md) on a fresh x86-64 Hetzner server. Install Ubuntu with LUKS encryption, join Tailscale and run the setup script. Enter your Together AI key when prompted.
-3. [Pair and verify Desktop manually](docs/setup.md#5-pair-goose-desktop).
+One [Terraform apply](skills/setup-hetzner-brain/references/netboot.md#one-apply-through-server-verification) stays open through encrypted installation, one authorized unlock and private Goose server verification. The skill leaves your apps and settings alone. When you want to connect, [get the pairing details and configure Desktop yourself](skills/setup-hetzner-brain/references/console.md#manual-pairing).
+
+You can also [install Ubuntu manually](docs/setup.md#1-prepare-your-mac) or [use Terraform for infrastructure only](docs/setup.md#standalone-terraform).
 
 You pay for the server and model usage.
 
-**After a server reboot**, [unlock the disk](docs/security.md) once in Hetzner’s web console. Services start automatically.
+**After a server reboot**, [resume the original installation](docs/security.md#after-a-reboot) to unlock the disk once and verify the server before reconnecting.
 
 ## Your own cloud coding agents (optional)
 
@@ -40,6 +40,6 @@ herdr --remote herdr@ai-brain
 
 ## Status
 
-A [live Hetzner trial](docs/hetzner-trials.md) verified encrypted installation, private Mac access and automatic service startup after unlocking. The owner confirmed a real Goose reply and recall after both a Desktop restart and a server reboot. See [acceptance checks](docs/acceptance.md) for the full test plan. Remote coding remains unverified.
+Use the [acceptance checks](docs/acceptance.md) to verify the server, Desktop and chat history separately. Remote coding remains unverified.
 
 [MIT license](LICENSE)

@@ -1,15 +1,16 @@
 """Load a verified profile only at a recognized fresh Subiquity language screen."""
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-import getpass
 import hashlib
 import re
 import struct
-import subprocess
 import sys
 import time
 from typing import Protocol
-import warnings
+
+import mac_prompt
+
+RECEIPT_CLEAR_KEY = ord("x")
 
 
 def command(sha: str) -> str:
@@ -64,13 +65,14 @@ class Console:
     def number(self, n: int) -> int:
         return int.from_bytes(self.read(n), "big")
 
-    def frame(self, rows: int) -> bytes:
+    def frame(self, rows: int, *, complete: bool = False) -> bytes:
         # Keep pixels in memory only. Retain only the requested rows.
         require(self.size == (1280, 800))
         self.ws.send(struct.pack(">BBHHHH", 3, 0, 0, 0, 1280, rows))
         require(self.number(1) == 0)
         self.read(1)
         pixels = bytearray(1280 * rows * 2)
+        covered = bytearray(1280 * rows) if complete else None
         for _ in range(self.number(2)):
             x, y, w, h = struct.unpack(">HHHH", self.read(8))
             require(self.number(4) == 0 and x + w <= 1280 and y + h <= 800)
@@ -78,6 +80,9 @@ class Console:
             for row in range(min(h, rows-y)):
                 start = ((y + row) * 1280 + x) * 2
                 pixels[start:start+w*2] = frame[row*w*2:(row+1)*w*2]
+                if covered is not None:
+                    covered[start//2:start//2+w] = b"\x01" * w
+        require(covered is None or 0 not in covered)
         return bytes(pixels)
 
     def header(self, rows: int = 144) -> str:
@@ -143,15 +148,13 @@ def require_identity(console: Console) -> None:
 
 def identity(console: Console) -> None:
     """Only the owner runs this in an unrecorded, interactive Mac Terminal."""
-    require(sys.stdin.isatty())
+    mac_prompt.require_owner_tty()
     require_identity(console)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", getpass.GetPassWarning)
-        password = getpass.getpass("New Ubuntu password for brainadmin (hidden): ")
-        if not re.fullmatch(r"[!-~]{12,64}", password):
-            sys.exit("Use 12–64 printable US ASCII characters without spaces for console entry.")
-        if getpass.getpass("Repeat password (hidden): ") != password:
-            sys.exit("Passwords differed. Nothing sent.")
+    password = mac_prompt.hidden_input("New Ubuntu password for brainadmin (hidden): ")
+    if not re.fullmatch(r"[!-~]{12,64}", password):
+        sys.exit("Use 12–64 printable US ASCII characters without spaces for console entry.")
+    if mac_prompt.hidden_input("Repeat password (hidden): ") != password:
+        sys.exit("Passwords differed. Nothing sent.")
     require_identity(console)
     for _ in range(2):
         for char in password:
@@ -159,30 +162,87 @@ def identity(console: Console) -> None:
         console.press(65289)  # Tab
         time.sleep(.3)
     console.press(65293)
-    print("Ubuntu password submitted. Keep it for sudo. You can close this window.")
+    print("Ubuntu password submitted. Keep it for sudo.")
     print("After installation and Tailscale approval, use the separate Together prompt.")
 
 
-def open_login(urls: list[str]) -> None:
-    if len(urls) != 1 or not re.fullmatch(r"https://login\.tailscale\.com/a/[a-zA-Z0-9_-]{8,128}", urls[0]):
+def show_login(url: str) -> None:
+    if not re.fullmatch(r"https://login\.tailscale\.com/a/[a-zA-Z0-9_-]{8,128}", url):
         sys.exit("Expected one Tailscale sign-in code. Check the private console.")
-    # Pass a validated URL over stdin. Never put the one-time link in argv.
-    subprocess.run(["/usr/bin/osascript", "-"], input=f'open location "{urls[0]}"\n',
-                   text=True, capture_output=True, check=True, timeout=15)
+    with mac_prompt.private_screen():
+        print("Open this link privately to approve only the expected ai-brain:", url)
+        input("Press Return here to clear the link and finish. ")
 
 
 def private(info: Mapping[str, str], mode: str) -> None:
+    mac_prompt.require_owner_tty()
     with connection(info) as console:
         if mode == "identity":
             identity(console)
             return
         require(mode == "enroll")
-        try:
-            from PIL import Image
-            import zxingcpp
-        except ImportError:
-            sys.exit("Install Pillow and zxing-cpp in the console environment.")
-        image = Image.frombytes("RGB", console.size, console.frame(800), "raw", "BGR;16")
-        codes = zxingcpp.read_barcodes(image, formats=zxingcpp.BarcodeFormat.QRCode)
-        open_login([code.text for code in codes])
-        print("Approve only the expected ai-brain in your Mac browser.")
+        show_login(read_qr(console).decode("ascii"))
+
+
+# Ubuntu 24.04 Fixed16 and VGA16, "Please unlock disk brain-crypt:" at column zero
+# or immediately after "Begin: Running /scripts/local-top ... ", which may itself
+# follow "Begin: Mounting root file system ... ".
+UNLOCK_LABELS = {
+    248: ("dcefbdf8a8f0ae1796b0e5db8a921d180951b8948005080861cf3d59c3cad25f",
+          "b7907498e981c8549b04488a192de38334afd1f507d787bd0bbbf7449277e7b2"),
+    552: ("08427d724e337923943fa37b6c342004e78cab8bf05a0fe1fedc6a4bc44b51f4",
+          "c00bb51e88b091f02130c96665166f94725345224f29aa70f4e171951b26de97"),
+    848: ("b9e77ec0aca102f718428d1d001bc6757eb5b3281ab9c6f98c685065539eb6f4",
+          "c9ab4d9b913459aa313d7834ef3ab7a6bd699f86427754939c683957a0cfd291"),
+}
+
+
+def unlock_prompt(size: tuple[int, int], pixels: bytes) -> bool:
+    """Match the complete final line, including the blank space before the blinking cursor."""
+    if size != (1280, 800) or len(pixels) != 1280*800*2:
+        return False
+    try:
+        from PIL import Image
+    except ImportError:
+        sys.exit("Install Pillow in the console environment.")
+    row = Image.frombytes("RGB", (1280, 16), pixels[-1280*16*2:], "raw", "BGR;16")
+    mono = row.convert("L").point(lambda value: 255 if value > 70 else 0, "1")
+    for width, expected in UNLOCK_LABELS.items():
+        glyphs = mono.crop((0, 0, width, 16)).tobytes()
+        if hashlib.sha256(glyphs).hexdigest() in expected:
+            cursor = mono.crop((width+8, 0, width+16, 16)).tobytes()
+            return (mono.crop((width, 0, width+8, 16)).getbbox() is None
+                    and mono.crop((width+16, 0, 1280, 16)).getbbox() is None
+                    and cursor in (bytes(16), bytes(14) + b"\xff\xff"))
+    return False
+
+
+def decode_qr(size: tuple[int, int], pixels: bytes, *, allow_blank: bool = False) -> bytes:
+    try:
+        from PIL import Image
+        import zxingcpp
+    except ImportError:
+        sys.exit("Install Pillow and zxing-cpp in the console environment.")
+    image = Image.frombytes("RGB", size, pixels, "raw", "BGR;16")
+    codes = zxingcpp.read_barcodes(image, formats=zxingcpp.BarcodeFormats(zxingcpp.BarcodeFormat.QRCode))
+    if allow_blank and not codes:
+        return b""
+    require(len(codes) == 1 and codes[0].valid)
+    return bytes(codes[0].bytes)
+
+
+def read_qr(console: Console) -> bytes:
+    return decode_qr(console.size, console.frame(800))
+
+
+def submit_recovery(console: Console, receipt: str, guard: Callable[[], None] | None = None) -> None:
+    """Clear the canonical input line on the verified installer VT before entry."""
+    require(bool(re.fullmatch("[a-f0-9]{40}", receipt)))
+    if guard:
+        guard()
+    console.press(RECEIPT_CLEAR_KEY)
+    for char in receipt:
+        console.press(ord(char))
+    if guard:
+        guard()
+    console.press(65293)

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run once on the private Ubuntu console. No credentials in systemd or cloud-init.
 set +x
 set -euo pipefail
 [[ $EUID == 0 && -t 0 ]] || { echo "Use the private root console." >&2; exit 1; }
@@ -21,7 +20,6 @@ apt=(apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=3)
 "${apt[@]}" update --error-on=any
 "${apt[@]}" install -y ca-certificates curl jq openssl ufw python3-yaml
 
-# Tailnet grants control identity. Leave public ingress closed.
 ufw default deny incoming
 ufw allow in on tailscale0 to any port 3284 proto tcp
 ufw --force enable
@@ -40,9 +38,18 @@ systemctl enable --now tailscaled.service
 joined() {
   tailscale status --json | jq -e '.BackendState == "Running"' >/dev/null
 }
-if ! joined; then
+browser() {
   echo "Authorize ai-brain privately using the Tailscale link below."
   tailscale up --hostname=ai-brain --ssh=false --timeout=10m --qr --qr-format=large
+}
+netboot=0
+if [[ -f /etc/brain-netboot.json && -f brain-ssh.service && ${1-} != --manual ]]; then
+  netboot=1
+  "${apt[@]}" install -y qrencode age
+  # shellcheck source=/dev/null
+  source scripts/console.sh
+elif ! joined; then
+  browser
 fi
 joined
 [[ -n $(tailscale ip -4) ]] || exit 1
@@ -53,12 +60,14 @@ if [[ -f brain-ssh.service ]]; then
   systemctl daemon-reload
   systemctl enable --now brain-ssh.service
   systemctl is-active --quiet brain-ssh.service
+  if (( netboot )); then
+    show_ssh
+  fi
   echo "Compare this SSH host fingerprint on the Mac before connecting:"
   ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
   tailscale ip -4
 fi
 
-# setup-brain prompts privately, keeps existing keys and performs the ACP check.
 bash scripts/setup-brain.sh
 systemctl is-active --quiet goose-serve.service
 touch .complete

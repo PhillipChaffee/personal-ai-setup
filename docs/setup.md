@@ -1,10 +1,18 @@
 # Set up the brain
 
-On your Mac, install [Tailscale](https://tailscale.com/download/mac) and [Goose Desktop 1.50.1](https://github.com/aaif-goose/goose/releases/tag/v1.50.1). Choose `Goose.zip` for Apple silicon or `Goose_intel_mac.zip` for Intel. The server runs Goose 1.51.0.
+Install [Tailscale](https://tailscale.com/download/mac) on your Mac. You can install Goose Desktop later. The server runs Goose 1.51.0.
 
-For a fresh x86-64 Hetzner server, start with the [setup skill](../skills/setup-hetzner-brain/SKILL.md). Open Desktop once, then quit it. The skill can [pair an empty external backend automatically](../skills/setup-hetzner-brain/SKILL.md#pair-and-verify) on Desktop 1.50.1. Keep an existing pairing. For other versions use [manual pairing](../skills/setup-hetzner-brain/references/console.md#manual-pairing).
+**Already started?** Resume the original installation method. For [Terraform recovery](../skills/setup-hetzner-brain/references/netboot.md#start-with-the-original-run), keep the original private run directory, ledger, pinned runtime, Terraform state and both encrypted recovery copies. For an [optical install](../skills/setup-hetzner-brain/references/autoinstall.md#resume-after-an-interruption), use the recorded server. On an installed brain, skip installation and follow [reboot recovery](security.md#after-a-reboot) or [optional coding](coding-agents.md).
 
-If the brain is already installed, skip installation. Go to [recovery](security.md#after-a-reboot) or [optional coding](coding-agents.md). The numbered steps below cover a fresh manual install.
+For a new Helsinki CPX42, use the [setup skill](../skills/setup-hetzner-brain/SKILL.md) and [prepare the keys](../skills/setup-hetzner-brain/references/netboot.md#fresh-purchase). The launcher uses one Terraform apply. Run the [approved command](../skills/setup-hetzner-brain/references/netboot.md#one-apply-through-server-verification) yourself in a private foreground terminal. If a Tailscale or Together key is missing, `--ask-keys` prompts for it there before purchase.
+
+Check the price and approve the purchase and one post-install unlock. Terraform requests the deny-inbound firewall at creation. Debian starts immediately. The launcher checks the applied firewall before showing the disk. **Review the server ID, disk serial and size. Press Return once to approve erasure.** Keep the terminal open until the command finishes.
+
+A successful exit at `setup-verified` confirms the encrypted installation and authenticated private server. It sends no model request. When ready, [pair Desktop yourself](#5-pair-goose-desktop). Before personal use, [test a separate encrypted backup](security.md#backups-and-updates).
+
+For inspection before first power-on, other supported x86 shapes or locations, or a Linux runner, use the [powered-off optical guide](../skills/setup-hetzner-brain/references/autoinstall.md#before-spending-on-an-optical-install).
+
+Follow steps 1–4 below only for a **fresh manual install**.
 
 ## 1. Prepare your Mac
 
@@ -94,11 +102,14 @@ sudo ./scripts/setup-brain.sh
 
 ## 5. Pair Goose Desktop
 
-Record the private URL and TLS fingerprint. For Mac verification, use Python 3.10 or later and the Tailscale CLI. On your Mac, from the checkout, run `cd skills/setup-hetzner-brain`. Set `BRAIN_IP` to the Tailscale IPv4 address and `FINGERPRINT` to the colon-separated TLS fingerprint. [Verify the certificate](../skills/setup-hetzner-brain/references/console.md#5-verify-the-private-connection) before entering the pairing key.
+Install [Goose Desktop 1.50.1](https://github.com/aaif-goose/goose/releases/tag/v1.50.1) on your Mac. Choose `Goose.zip` for Apple silicon or `Goose_intel_mac.zip` for Intel. The skill never opens the app or edits its settings.
 
-In the private Ubuntu terminal, run `sudo cut -d= -f2- /etc/personal-ai/pairing.env`. Keep the key out of chat. Paste the key only into **Secret Key**. Check [all four external backend fields](../skills/setup-hetzner-brain/references/console.md#desktop-reconnect) and close the terminal. [Verify the connection](../skills/setup-hetzner-brain/references/console.md#before-sending-and-after-reconnecting) before sending. Model requests incur charges.
+- **Current Terraform install.** In your private [launcher terminal](../skills/setup-hetzner-brain/references/netboot.md#run-the-pinned-launcher), run `brain resume "$RUN" --step pairing`. Verify the server ID and enter `SHOW` followed by a space and that number. Save the details privately and press Return to clear the display.
+- **Optical or manual install.** [Verify the certificate](../skills/setup-hetzner-brain/references/console.md#5-verify-the-private-connection) and follow [manual pairing](../skills/setup-hetzner-brain/references/console.md#manual-pairing) on your verified machine.
 
-Ask Goose to remember a made-up project name in this conversation. Quit Desktop, reopen the same conversation and ask for the name. On the brain, confirm the chat appears in the five most recent server sessions.
+In Goose, use [all four external backend fields](../skills/setup-hetzner-brain/references/console.md#desktop-reconnect). Use the server's private HTTPS address on port 3284, the colon-separated TLS fingerprint, `/data/goose` and the 64-character **Secret Key**. Keep the Together API key on the server. Restart Goose yourself and [verify the connection](../skills/setup-hetzner-brain/references/console.md#before-sending-and-after-reconnecting). Model requests incur charges.
+
+Only with separate billing approval and an enforceable limit, ask Goose to remember a made-up project name in this conversation. Quit Desktop, reopen the same conversation and ask for the name. On the brain, confirm the chat appears in the five most recent server sessions.
 
 ```bash
 sudo -Hu goosehub env GOOSE_PATH_ROOT=/data/goose GOOSE_DISABLE_KEYRING=1 \
@@ -108,3 +119,11 @@ sudo -Hu goosehub env GOOSE_PATH_ROOT=/data/goose GOOSE_DISABLE_KEYRING=1 \
 Confirm the [base acceptance checks](acceptance.md) before adding [optional coding](coding-agents.md).
 
 For startup errors or a lost connection, follow [recovery after reboot](security.md#after-a-reboot).
+
+## Standalone Terraform
+
+For infrastructure only, use the [Hetzner module](../terraform/hetzner/main.tf) in a separate private directory outside Git. Leave `setup_server` off. Never run raw Terraform against a launcher-managed run.
+
+1. Copy `main.tf`, `outputs.tf` and `.terraform.lock.hcl` into the empty directory. Use Terraform 1.16.2 and supply the dedicated project’s `HCLOUD_TOKEN` through the environment.
+2. In `terraform.tfvars.json`, set a unique `run_id`, `server_type` to `cpx42`, `location` to `hel1`, a fresh Ed25519 `owner_ssh_public_key` without a comment and **public** `user_data`. Debian starts immediately and runs that cloud-init configuration. Keep credentials out of these files.
+3. Check the project and price. Run `terraform init -lockfile=readonly` and `terraform plan`. Expect one firewall, one SSH key and one server. With purchase approval, run `terraform apply` and review the displayed plan before confirming. Keep the private state for future plans and separately authorized destruction.

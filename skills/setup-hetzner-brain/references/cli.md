@@ -2,9 +2,13 @@
 
 ## Provision from a Mac or Linux
 
-Check Python 3.10+, `hcloud version`, `hcloud api --help`, `ssh`, `ssh-keyscan`, `openssl` and Tailscale before installing anything. Use `tailscale status --json` privately to check BackendState is Running. Check Goose Desktop is available on the Mac. The Mac may be Apple silicon. Only the brain must be x86-64. FileVault is optional.
+Check Python 3.10+, `hcloud version`, `hcloud api --help`, `ssh`, `ssh-keyscan`, `openssl` and Tailscale before installing anything. Use `tailscale status --json` privately to check BackendState is Running. Goose Desktop is optional and stays under the owner's control. The Mac may be Apple silicon. Only the brain must be x86-64. FileVault is optional.
 
-Use an isolated Python environment for the console client if needed. Install `python3 -m pip install 'websockets>=15,<18'` there. For direct Mac browser enrollment add `python3 -m pip install 'Pillow>=11' 'zxing-cpp>=3,<4'`. Use an existing current hcloud or install `brew install hcloud` on the Mac if authorized.
+Check the Python environment used by the launcher. The console needs `websockets>=15,<18`. Terraform and Mac QR enrollment also need `Pillow>=11` and `zxing-cpp>=3,<4`. With installation approval, use an isolated environment and `python3 -m pip install 'websockets>=15,<18' 'Pillow>=11' 'zxing-cpp>=3,<4'`. If authorized, install a missing CLI with `brew install hcloud` on the Mac.
+
+**For Terraform**, use [Fresh purchase](netboot.md#fresh-purchase). It requires `HCLOUD_TOKEN` with `HCLOUD_CONTEXT` unset. Follow that guide for credentials, enrollment, server verification and retirement.
+
+## Optical CLI access
 
 In [Hetzner Console](https://console.hetzner.com/) use a dedicated project and a [read/write token](https://docs.hetzner.com/cloud/api/getting-started/generating-api-token/). Choose exactly one method.
 
@@ -15,7 +19,7 @@ Set `BRAIN_SSH_PUB` to the absolute path of a single approved Ed25519 .pub file 
 
 ## Disposable trials
 
-Use an empty dedicated project. Before purchase set `export BRAIN_RUN=trial-$(openssl rand -hex 12)` and save the value. Record the preflight IDs, label and every new ID in a mode-600 local file in a private directory. Keep the ledger across interruptions. Never log raw credential or console responses.
+For an optical trial use an empty dedicated project. Before purchase set `export BRAIN_RUN=trial-$(openssl rand -hex 12)` and save the value. Record the preflight IDs, label and every new ID in a mode-600 local file in a private directory. Keep the ledger across interruptions. Never log raw credential or console responses.
 
 After success, failure or interruption, re-list the project. Reconcile even if create timed out. Check numeric IDs, exact label and name against the ledger. Confirm both primary IPs belong to this server and have auto_delete enabled. Confirm no volumes, backups or unexpected dependencies. Remove only the trial Tailscale machine by verified ID and any trial-only grants. Leave unrelated policy intact.
 
@@ -50,7 +54,7 @@ hcloud api --help
 
 ## Together on the brain
 
-Confirm billing and model availability in the [serverless catalog](https://docs.together.ai/docs/serverless/models) for `zai-org/GLM-5.3-Flash`. The normal installation needs only the project key. Enter it directly into the server installer's hidden prompt.
+Confirm billing and model availability in the [serverless catalog](https://docs.together.ai/docs/serverless/models) for `zai-org/GLM-5.3-Flash`. Use a project API key. The [Terraform route](netboot.md#fresh-purchase) uses the Mac environment or a hidden prompt in the owner's terminal. For optical or manual setup use the hidden provider prompt.
 
 For an optional account check on encrypted Ubuntu, the owner can install the [official CLI](https://github.com/togethercomputer/together-py) in a dedicated environment. Run privately after the encrypted installation. Skip this if the project is already known.
 

@@ -1,87 +1,43 @@
 ---
 name: setup-hetzner-brain
-description: Use when someone wants a private Goose brain on Hetzner Cloud from a Mac or Linux host, needs to resume an encrypted Ubuntu install, sees the language menu despite Hetzner user data, or cannot reconnect Goose Desktop over Tailscale.
+description: Use when setting up an encrypted Goose server on Hetzner Cloud from a Mac or Linux machine, running a single Terraform apply, recovering a pending disk receipt, resolving Tailscale sign-in errors, or verifying a private Goose connection.
 ---
 
 # Set up a Hetzner brain
 
-Use the owner's authorized Mac or trusted Linux host. Keep the brain private behind a deny-inbound cloud firewall. Preserve disk confirmation, LUKS, verified SSH and private credential entry. Keep coding agents and policy changes out of base setup.
+For a new Helsinki CPX42 on a Mac, start with [Terraform network boot](references/netboot.md#fresh-purchase). The owner runs the launcher in a private foreground terminal and presses **Return once** after checking the exact disk. The launcher handles the Hetzner server console protocol. Stop after verifying the private server.
 
-Work from this skill directory. Guide one private action at a time. Never ask for credentials, sign-in URLs, console screenshots or raw logs in chat. Disable tracing and console recording.
+**Leave local apps to the owner.** Never automate the desktop, send local keystrokes, open windows or links, inspect or change Goose settings, use the clipboard, or send chat messages. Give the owner the command to run. Never simulate their Return, even with blanket purchase or test approval. Disable tracing and recording. Keep secrets, sign-in links, console images and raw logs private.
 
-## Before spending
+## Choose the installation method
 
-Follow [CLI access](references/cli.md) to select one project and a public key, check Tailscale and prepare Python. Confirm the owner has web console access, a recovery plan and a funded Together account. Check that existing tailnet grants limit TCP 22 and 3284 to authorized devices. Leave shared policies unchanged.
+For an interrupted run, find the original private run directory and provisioning method first. A server visible in Hetzner can belong to another run. If the ledger or Terraform state is missing, recover the owner's private records and reconcile ownership before any write.
 
-Save a private local ledger outside Git with project, run ID, inventory, quote, profile SHA-256, approval label, resource IDs and stages. Use `hcloud all list -o json` with the same explicit context as the helper. Record only IDs and ownership metadata. For disposable trials choose a unique `BRAIN_RUN` before quoting and prepare [cleanup](references/cli.md) first.
-
-| State | Next action |
+| Situation | Where to start |
 | --- | --- |
-| New project, no prior attempt | Quote below. |
-| Timeout or interrupted purchase | Reconcile server, firewall and primary IP IDs and `brain-install` labels. Run `python3 scripts/hetzner.py status "$SERVER_ID"`. Never blindly retry. |
-| Matching unused firewall only | Confirm the failed request settled, reconfirm purchase and supply its verified numeric `--firewall-id` to create. |
-| Approved server still off before first boot | Follow [interrupted provisioning](references/autoinstall.md). |
-| Fresh live ISO at language menu | Use load below. |
-| Disk writes started or Ubuntu installed | [Resume](references/autoinstall.md). Never restart installation. |
-| Uncertain identity, extra storage, unexpected rules or data | Stop and investigate. |
+| Existing Terraform run or pending receipt | [Check status first](references/netboot.md#start-with-the-original-run). Keep the original pin, state, identity and both encrypted copies. |
+| Existing optical or manual install | Resume with the recorded `brain-install` label and IDs in the [optical guide](references/autoinstall.md#interrupted-provisioning) or follow the [original manual path](references/console.md). |
+| New CPX42 in Helsinki (`hel1`) on a Mac | [Use one apply](references/netboot.md#review-and-apply) by default. Set `--through-server` on the first plan. Skip the optical instructions. |
+| Inspection before first power-on, another supported x86 shape or location, or a Linux runner | Use the [powered-off optical route](references/autoinstall.md#before-spending-on-an-optical-install) or the [manual console route](references/console.md). |
 
-## Quote and create
+## Approve a new Terraform installation
 
-Choose live catalog names for TYPE and LOCATION and the numeric public Ubuntu Server 24.04 amd64 ISO_ID. Use one shell environment throughout.
+Review the saved plan and price before purchase. Terraform attaches the deny-inbound firewall at creation. Debian starts immediately. The launcher verifies the applied firewall before disk approval. Guide the owner through [missing keys](references/netboot.md#fresh-purchase) before spending.
 
-```bash
-hcloud server-type list
-hcloud iso list --type public --architecture x86
-python3 scripts/hetzner.py quote "$TYPE" "$LOCATION" "$ISO_ID"
-```
+For an approved fresh plan, give the owner the [apply command](references/netboot.md#one-apply-through-server-verification) with `--backup` and `--unlock-once`. The owner authorizes one power-on and unlock at launch. Erasure is a separate decision at the displayed disk. Require a successful exit and `setup-verified`. If interrupted, wait for exit and reconcile that run.
 
-Present the project, hardware, disk, location, ISO, gross pricing including IPv4 and separately billed usage. Powered-off servers still incur charges. **Wait for explicit purchase approval within the quoted scope.** The printed code identifies the quote. It grants no consent. Set APPROVAL to that code after approval. Requote on changes.
+## Finish at the server
 
-```bash
-python3 scripts/hetzner.py create "$TYPE" "$LOCATION" "$ISO_ID" "$APPROVAL"
-```
+Report the server ID, private URL, checks performed, any skipped checks and how to test a separate encrypted data backup. Give the owner [manual pairing instructions](references/console.md#manual-pairing) on request. The **Remote Working Directory** is `/data/goose`.
 
-Save IDs immediately. Compare live inventory with the ledger, including both primary IPs, backups and volumes. Status alone cannot prove first boot. Verify one applied empty firewall and the approved ISO. The helper boots only after checking the powered-off target.
-
-## Load and install
-
-On the identified fresh server, allow the ISO to reach the language menu. Follow [Ubuntu installation](references/autoinstall.md) and run the guarded loader before any disk writes.
-
-```bash
-python3 scripts/hetzner.py load "$SERVER_ID" "$ISO_ID" "$APPROVAL" --fresh
-```
-
-Confirm guided storage appears. Hand the console to the owner for LUKS, review of the exact disk and erase confirmation. For identity, use [private Mac entry](references/autoinstall.md) at the first empty password field. Only eject after Ubuntu reports successful installation and asks to remove media.
-
-```bash
-python3 scripts/hetzner.py eject "$SERVER_ID" "$ISO_ID" "$APPROVAL" --installed
-python3 scripts/hetzner.py status "$SERVER_ID"
-```
-
-Have the owner unlock the disk. On a Mac use [enroll](references/autoinstall.md) to open Tailscale approval in the owner's browser. Keep the link private. Follow [Mac verification](references/console.md) in order. Pin SSH first, finish Together setup in the private window, then check both listeners and the separate TLS fingerprint.
-
-## Pair and verify
-
-For a blank profile on Mac Desktop 1.50.1, quit Goose and run the first command below. The owner enters the Ubuntu password once in private. The helper saves the pairing key without displaying it and opens Desktop. Preserve any prior pairing. See [manual pairing and recovery](references/console.md) for other cases. The **Remote Working Directory** is `/data/goose`.
-
-```bash
-python3 scripts/mac_prompt.py connect "$BRAIN_IP" "$SSH_PIN" "$FINGERPRINT"
-python3 scripts/mac_desktop.py verify "$BRAIN_IP" "$FINGERPRINT"
-```
-
-**Stop before sending** if verification fails. Run verify after pairing, reconnects and reboot. Require the expected Tailscale peer, saved fields, pinned TLS, authenticated ACP and a live Desktop socket. On a warning choose **Quit**. The default retry switches to local mode. After a reboot unlock the disk before reconnecting.
-
-On the brain run `sudo bash /opt/brain-setup/scripts/check-together.sh --check-config` without billing. Preserve migrated provider settings. See [connection and provider recovery](references/console.md).
-
-Obtain separate approval before paid tests. One Desktop message may trigger multiple provider requests. A strict request limit must be enforceable. Otherwise skip chat. Never retry automatically. With approval, test a synthetic chat, reopen the same session, reboot, unlock, verify again and test recall. Check server history and the session model.
-
-Report server ID, private URL, verified fingerprints, encryption and swap, ISO removal, public port checks, valid and invalid authentication, owner confirmations and skipped tests. Remind the owner to test an encrypted backup.
+Authenticated ACP proves the service accepts the pairing key. It does not establish Desktop connectivity or model access. A Desktop message can trigger multiple provider requests. Leave any paid test to the owner with separate approval. Skip it if a strict request limit cannot be enforced.
 
 ## Common mistakes
 
-| Stop when | Action |
+| Situation | Safe action |
 | --- | --- |
-| A purchase times out | Reconcile the ledger and project before another write. |
-| The installer ignores metadata | Use the guarded loader. Keep public SSH closed. |
-| A key scan or health check succeeds | Match independent fingerprints and verify Desktop. |
-| Someone proposes a tunnel or a quick test send | Use the private listener directly. Verify without inference first. |
+| No terminal, or someone offers a pipe or pop-up | Hand the owner the foreground command. Never inject local input. |
+| A purchase times out or a disk receipt is uncertain | [Reconcile the original run](references/netboot.md#start-with-the-original-run). Never repeat the purchase or resend blindly. |
+| Tailscale returns 403 | [Check the initial enrollment](references/netboot.md#first-enrollment-and-http-403) before retrying. |
+| The installer ignores metadata | Use the guarded optical loader. Keep public SSH closed. |
+| Goose warns or the certificate changes | Tell the owner to choose **Quit**, preserve pairing and verify the server. |

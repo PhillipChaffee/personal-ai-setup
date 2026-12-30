@@ -330,6 +330,45 @@ class Cloud(SkillTest):
 
 
 class Delivery(SkillTest):
+    def test_shipped_portable_pin_starts_the_real_runtime_offline(self):
+        skill = self.dir / "installed"
+        shutil.copytree(SKILL, skill)
+        launcher = skill / "scripts/netboot_runtime.py"
+        self.assertTrue((skill / "runtime.rev").is_file(), "Portable release is missing its runtime pin")
+        pin = (skill / "runtime.rev").read_text().strip()
+        self.assertRegex(pin, r"^[0-9a-f]{40}$")
+        self.env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file")
+        checkout = self.dir / "runtime"
+        for args in (("init", "--quiet", str(checkout)),
+                     ("-C", str(checkout), "fetch", "--quiet", "--depth=1", str(ROOT), pin),
+                     ("-C", str(checkout), "checkout", "--quiet", "--detach", pin)):
+            code, output = self.run_cli("git", *args)
+            self.assertEqual(code, 0, output)
+        code, output = self.run_cli(sys.executable, "-IB", launcher, "--checkout", checkout,
+                                    "resume", self.dir / "run", "--help")
+        self.assertEqual(code, 0, output)
+        choices = re.search(r"--step \{([^}]+)\}", output)
+        self.assertIsNotNone(choices, output)
+        for step in ("power-on", "unlock", "verify-guest", "together", "verify-server", "pairing",
+                     "inspect-console", "inspect-disk", "unlock-console"):
+            self.assertIn(step, choices[1].split(","))
+        self.assertNotIn("desktop", choices[1].split(","))
+        for option in ("--ask-key", "--backup", "--approve-disk"):
+            self.assertIn(option, output.split())
+        ledger = self.dir / "ledger.json"
+        ledger.write_text("{}")
+        ledger.chmod(0o600)
+        for command, options in (("plan", ["--through-server"]),
+                                 ("apply", ["--backup", "--ask-keys", "--approve", "--unlock-once"])):
+            code, help_text = self.run_cli(sys.executable, "-IB", launcher, command, "--help")
+            self.assertEqual(code, 0, help_text)
+            for option in options:
+                self.assertIn(option, help_text.split())
+        code, output = self.run_cli(sys.executable, "-IB", launcher, "resume", ".", "-h")
+        self.assertNotEqual(code, 0)
+        self.assertIn("optical", output)
+        self.assertNotEqual(self.run_cli(sys.executable, "-IB", launcher, "resume")[0], 0)
+
     def test_portable_bundle_contains_only_reviewed_files(self):
         bundle = SKILL / "assets/brain-v1.tar.gz"
         self.assertTrue(bundle.is_file(), "A clean copy has no server archive")
@@ -444,9 +483,23 @@ class Discovery(SkillTest):
         self.assertEqual(fields["name"], copy.name)
         self.assertTrue(1 <= len(fields["description"]) <= 1024)
         for ref in re.findall(r"\]\((?!https:)([^)]+)\)", guide):
-            self.assertTrue((copy / ref).is_file(), ref)
+            self.assertTrue((copy / ref.partition("#")[0]).is_file(), ref)
         code, out = self.run_cli(sys.executable, copy / "scripts/hetzner.py", "--help")
         self.assertEqual(code, 0, out)
+
+    def test_skill_keeps_desktop_apps_and_profiles_under_owner_control(self):
+        scripts = [*(SKILL / "scripts").glob("*.py"), *(ROOT / "scripts").glob("netboot*.py")]
+        for path in scripts:
+            with self.subTest(script=path.name):
+                source = path.read_text()
+                for forbidden in ("osascript", "System Events", "/usr/bin/open", "webbrowser.open",
+                                  "/Applications/Goose", "Application Support/Goose", "externalGoosed"):
+                    self.assertNotIn(forbidden, source)
+        guide = (SKILL / "references/netboot.md").read_text()
+        self.assertIn("--through-server", guide)
+        self.assertIn("--unlock-once", guide)
+        self.assertIn("Press Return", guide)
+        self.assertNotIn("--through-desktop", guide)
 
     def test_mac_pairing_uses_a_directory_on_the_remote_server(self):
         service = (ROOT / "scripts/vps/systemd/goose-serve.service").read_text()
