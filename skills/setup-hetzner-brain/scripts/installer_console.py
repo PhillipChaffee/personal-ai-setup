@@ -188,12 +188,15 @@ def private(info: Mapping[str, str], mode: str) -> None:
 
 
 # Ubuntu 24.04 Fixed16 and VGA16, "Please unlock disk brain-crypt:" at column zero
-# or immediately after "Begin: Running /scripts/local-top ... ".
+# or immediately after "Begin: Running /scripts/local-top ... ", which may itself
+# follow "Begin: Mounting root file system ... ".
 UNLOCK_LABELS = {
     248: ("dcefbdf8a8f0ae1796b0e5db8a921d180951b8948005080861cf3d59c3cad25f",
           "b7907498e981c8549b04488a192de38334afd1f507d787bd0bbbf7449277e7b2"),
     552: ("08427d724e337923943fa37b6c342004e78cab8bf05a0fe1fedc6a4bc44b51f4",
           "c00bb51e88b091f02130c96665166f94725345224f29aa70f4e171951b26de97"),
+    848: ("b9e77ec0aca102f718428d1d001bc6757eb5b3281ab9c6f98c685065539eb6f4",
+          "c9ab4d9b913459aa313d7834ef3ab7a6bd699f86427754939c683957a0cfd291"),
 }
 
 

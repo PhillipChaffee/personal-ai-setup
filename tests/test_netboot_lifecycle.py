@@ -51,12 +51,32 @@ UNLOCK_ROWS = {
 }
 
 
-def unlock_screen(font="Fixed16", prefix=False, cursor=False):
+# Additional public text "Begin: Mounting root file system ... " before local-top.
+MOUNT_ROWS = {
+    "Fixed16": (
+        "78dabdd0b10ac2400c06e07053861b32062727674791508e9f22f80ad2a9838fe074f4d94dcdb554c5d540e16ff3417f42f4"
+        "efe1af9059df448d1dfc9186c413b714034ab4208aec883e909d7550ba1b06d1e14c839923652383893d02a1e7d11130561e"
+        "7b1a814a9519be41c5353a39f27fddfc9330fa79f5ea042a28d210a677541a9ae888a34c0d95d38c10e8b4a2421959ca82f6"
+        "0c5dd07e83d221ad0816e832235b9117df61eea4aa540d1d5e9740eee075cd3249d7f90992650b1477a4f5b49b499b6c3ff2"
+        "e6e509a5cc31a4"),
+    "VGA16": (
+        "78daadd2ad8ec4201405e0a346558cbca20f816a107d18c40635ba5971b2cf567515baaa8fb0d954ae206468611b66b32336"
+        "1912c209f9b8fc04e0552d029207cdfd2a65ea0a2bb6a6d27c415fb99b8a0c6e22359d6867a9993278c32fc4c9ae1931acd1"
+        "ae135632c25921a88cfc3c103548aeb668f0467cc0a46ab0892834274da5523a90fe20bf232792e0d499b414343f2257d10c"
+        "abd6cc0d92bf50a7dd89f4444345c38e8e330dba40f2734472dcb7e3e4fbd1131bd9631bc77cbb0ff6d403015df3fe6dc6a5"
+        "c9e1497e58f1fe24e3fb7fbfe00ef40f6eab"),
+}
+
+
+def unlock_screen(font="Fixed16", prefix="", cursor=False):
     rows = zlib.decompress(bytes.fromhex(UNLOCK_ROWS[font]))
+    mount = zlib.decompress(bytes.fromhex(MOUNT_ROWS[font])) if prefix == "mount" else b""
     frame = bytearray(1280*800*2)
     for y in range(16):
         line = rows[y*69:(y+1)*69]
-        if not prefix:
+        if mount:
+            line = mount[y*37:(y+1)*37] + line
+        elif not prefix:
             line = line[-31:]
         if cursor and y >= 14:
             line += b"\x00\xff"
@@ -736,16 +756,36 @@ class Cli(RunFixture):
         self.power_on()
         armed = netboot.recovery.load_ledger(self.run)
         for font in ("Fixed16", "VGA16"):
-            for prefix in (False, True):
+            for prefix in ("", "local-top", "mount"):
                 for cursor in (False, True):
                     with self.subTest(font=font, prefix=prefix, cursor=cursor):
                         netboot.recovery.write_ledger(self.run, armed)
                         self.assert_signal(unlock_screen(font, prefix, cursor), "unlock")
                         self.console.frame.reset_mock()
                         self.cli("resume", "--step", "unlock-console")
+                        with self.assertRaises(SystemExit):
+                            self.cli("resume", "--step", "unlock-console")
                         self.assertEqual(self.console.frame.call_count, 2)
                         self.assertEqual(self.keys, [*[ord("1")]*48, 65293])
                         self.assertEqual(netboot.recovery.load_ledger(self.run)["unlock_console"], "attempted")
+
+    @unittest.skipUnless(INSPECT_TOOLS, "age tools, Pillow and zxing-cpp required")
+    def test_inspect_console_rejects_changed_mount_prefix_or_trailing_text(self):
+        self.console_fixture("disk-approved")
+        self.power_on()
+        prompt = unlock_screen(prefix="mount", cursor=True)
+        for column in (0, 108):  # Replace the initial B or add text after the cursor.
+            with self.subTest(column=column):
+                changed = bytearray(prompt)
+                for y in range(784, 800):
+                    row = y*1280*2
+                    start = row + column*16
+                    changed[start:start+16] = prompt[row+16:row+32]
+                self.assert_signal(bytes(changed), "waiting")
+                with self.assertRaisesRegex(SystemExit, "Expected the Ubuntu"):
+                    self.cli("resume", "--step", "unlock-console")
+                self.assertEqual(self.keys, [])
+                self.assertEqual(netboot.recovery.load_ledger(self.run)["unlock_console"], "armed")
 
     @unittest.skipUnless(INSPECT_TOOLS, "age tools, Pillow and zxing-cpp required")
     def test_inspect_console_unlock_requires_a_fresh_guard_even_on_subsequent_boot(self):
