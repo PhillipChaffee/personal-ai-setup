@@ -240,7 +240,7 @@ The owner chose to confirm the disk personally and configure Desktop independent
 | 06:41 | A separate `verify-server` check matched the boot ID, Tailscale identity and IP, SSH and TLS fingerprints, and pairing key digest. The credential directory was root-owned with mode 0700 and both files were root-owned with mode 0600. The next plan reported three unchanged cloud resources and an unchanged setup record. |
 | 06:41–06:43 | The wrapper requested logout on the verified guest and ran a separate approved destroy. Terraform state and all nine inventory categories returned to empty, including both primary IPs. The disposable SSH agent, test keys and encrypted copies were removed. |
 
-**Separate tailnet check.** After logout, the Mac initially listed the exact trial device as offline and expired. That established disconnection. [Verify the recorded device ID and address separately](../skills/setup-hetzner-brain/references/netboot.md#retire-a-disposable-trial) before reporting removal. Terraform manages the Hetzner resources only.
+**Separate tailnet check.** Logout left the device offline and expired in the Mac’s peer list. After the owner checked the entry, the [independent lookup](../skills/setup-hetzner-brain/references/netboot.md#retire-a-disposable-trial) at 06:47 UTC found no match for either the recorded device ID or its address. This verifies absence without assuming logout alone removed the device.
 
 The trial scanned five local files and seven plan members. It found no matches for the generated passwords, receipt or checked service-key and private-key patterns. The connection test establishes server authentication. It leaves Desktop pairing, model access and quota untested.
 
