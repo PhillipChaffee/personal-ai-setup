@@ -16,7 +16,9 @@ Your model provider receives the messages and code included in each request.
 
 ## Get started
 
-Ask the [Hetzner brain skill](skills/setup-hetzner-brain/SKILL.md) to set up a new Helsinki CPX42 from your Mac. [Prepare the keys once](skills/setup-hetzner-brain/references/netboot.md#fresh-purchase). Approve the purchase and the exact disk erasure separately. With permission for private unlock, the skill can finish setup and pair Desktop without asking you to type passwords.
+For a fresh Helsinki CPX42, use the [Hetzner brain skill](skills/setup-hetzner-brain/SKILL.md) on your Mac. [Prepare the keys](skills/setup-hetzner-brain/references/netboot.md#fresh-purchase) and review the purchase. Run the launcher in your private terminal. **Check the displayed disk and press Return once** to authorize erasure.
+
+One [Terraform apply](docs/single-apply.md) stays open through encrypted installation, one authorized unlock and private Goose server verification. The skill leaves your apps and settings alone. When you want to connect, [get the pairing details and configure Desktop yourself](skills/setup-hetzner-brain/references/console.md#manual-pairing).
 
 For manual setup, follow these steps.
 
@@ -26,7 +28,7 @@ For manual setup, follow these steps.
 
 You pay for the server and model usage.
 
-**After a server reboot**, [resume the original installation](docs/security.md#after-a-reboot) to unlock the disk once and verify Desktop.
+**After a server reboot**, [resume the original installation](docs/security.md#after-a-reboot) to unlock the disk once and verify the server before reconnecting.
 
 ## Your own cloud coding agents (optional)
 

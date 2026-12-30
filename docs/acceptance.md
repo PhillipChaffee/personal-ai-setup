@@ -1,8 +1,8 @@
 # Acceptance tests
 
-For the single Terraform apply migration, compare each candidate against the [preservation checklist](single-apply.md). The results below belong to the existing installers.
+The [one-apply preservation checklist](single-apply.md) defines the server installation tests. A successful assisted install ends with `setup-verified` and a successful launcher exit. Verify the current boot, encrypted root, private listeners, TLS fingerprint, invalid-key rejection and authenticated ACP. No local Goose application is required.
 
-The **base** is complete when A1–A5 pass. Coding is a separate opt-in. Run B1–B5 for both OpenCode and Pi only when that option is selected.
+A1–A5 cover the owner's separate Desktop and chat experience. These results are historical until someone repeats them with that client and server. Only the owner launches or configures the app. Coding is a separate opt-in. Run B1–B5 for both OpenCode and Pi only when that option is selected.
 
 Use synthetic prompts and a disposable GitHub repo. Record the commit, client and service versions, test results and PR links. Keep credentials out of the record. Live model tests require separate, bounded billing approval. One Desktop message can trigger several requests. Skip sends if the limit cannot be enforced.
 

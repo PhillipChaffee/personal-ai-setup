@@ -18,7 +18,7 @@ Encryption protects a powered-off disk. While the brain is unlocked, administrat
 
 ## After a reboot
 
-For **Terraform network boot**, resume [the original private run](../skills/setup-hetzner-brain/references/netboot.md#start-with-the-original-run) with its ledger, state and pinned runtime. Follow [private unlock and guest verification](../skills/setup-hetzner-brain/references/netboot.md#private-unlock-and-installed-proof). Unlock the recorded disk once, verify the current boot and encrypted storage, then [recheck the same Desktop pairing](../skills/setup-hetzner-brain/references/netboot.md#together-desktop-and-reboot) before sending.
+For **Terraform network boot**, resume [the original private run](../skills/setup-hetzner-brain/references/netboot.md#start-with-the-original-run) with its ledger, state and pinned runtime. Follow [private unlock and guest verification](../skills/setup-hetzner-brain/references/netboot.md#private-unlock-and-installed-proof). Unlock the recorded disk once, verify the current boot and encrypted storage, then [verify the server](../skills/setup-hetzner-brain/references/netboot.md#server-verification-and-reboot) with `brain resume "$RUN" --step verify-server` on current releases. Once the server passes, reconnect Desktop yourself. Preserve the original pairing.
 
 For **optical or manual installs**, follow these steps.
 
