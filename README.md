@@ -4,7 +4,7 @@
 
 **Private AI for everyday use without relying on the ChatGPT or Claude apps.**
 
-- **Chat** in Goose Desktop, an open-source app for your Mac.
+- **Chat** in [Goose Desktop](https://goose-docs.ai/), an open-source app for your Mac.
 - **Keep your history** on your private Hetzner server (the **brain**), where Goose saves chats on an encrypted disk.
 - **Choose your model.** The default is GLM-5.3-Flash through Together AI. You can also configure Goose to use Claude or GPT with separate API keys.
 
@@ -16,15 +16,45 @@ Your model provider receives the messages and code included in each request.
 
 ## Get started
 
-For a fresh Helsinki CPX42, use the [Hetzner brain skill](skills/setup-hetzner-brain/SKILL.md) on your Mac. [Prepare the keys](skills/setup-hetzner-brain/references/netboot.md#fresh-purchase) and review the purchase. Run the launcher in your private terminal. **Check the displayed disk and press Return once** to authorize erasure.
+Guided setup on your Mac requires both the [setup skill](skills/setup-hetzner-brain/SKILL.md) and a private terminal. Server and model charges apply.
 
-One [Terraform apply](skills/setup-hetzner-brain/references/netboot.md#one-apply-through-server-verification) stays open through encrypted installation, one authorized unlock and private Goose server verification. The skill leaves your apps and settings alone. When you want to connect, [get the pairing details and configure Desktop yourself](skills/setup-hetzner-brain/references/console.md#manual-pairing).
+### 1. Install the skill in Terminal
 
-You can also [install Ubuntu manually](docs/setup.md#1-prepare-your-mac) or [use Terraform for infrastructure only](docs/setup.md#standalone-terraform).
+With [Node.js](https://nodejs.org/) installed, run this in your project folder. Select your agent and **Project**.
 
-You pay for the server and model usage.
+```sh
+npx skills add PhillipChaffee/personal-ai-setup --skill setup-hetzner-brain
+```
 
-**After a server reboot**, [resume the original installation](docs/security.md#after-a-reboot) to unlock the disk once and verify the server before reconnecting.
+### 2. Plan with your agent
+
+Sign in to [Tailscale](https://tailscale.com/download/mac) and [prepare your keys](skills/setup-hetzner-brain/references/netboot.md#fresh-purchase). Send this prompt to your agent in the same project.
+
+```text
+Use the setup-hetzner-brain skill to show me the plan and price for a new CPX42 in Helsinki.
+```
+
+### 3. Apply the plan in your private terminal
+
+If you approve the quote, use the [`brain` launcher](skills/setup-hetzner-brain/references/netboot.md#run-the-pinned-launcher) and variables from your agent.
+
+```sh
+brain apply "$RUN" --approve "$PURCHASE_CODE" --backup "$BACKUP" --unlock-once --ask-keys
+```
+
+Check the disk before pressing **Return** once to erase it.
+
+### 4. Pair Goose Desktop
+
+After `setup-verified`, run this in the same terminal.
+
+```sh
+brain resume "$RUN" --step pairing
+```
+
+[Configure Goose Desktop](docs/setup.md#5-pair-goose-desktop) with the four private values, then restart it.
+
+[After a reboot](docs/security.md#after-a-reboot) · [Manual install](docs/setup.md#1-prepare-your-mac) · [Terraform for infrastructure only](docs/setup.md#standalone-terraform)
 
 ## Your own cloud coding agents (optional)
 
