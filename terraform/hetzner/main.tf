@@ -87,16 +87,16 @@ resource "hcloud_server" "brain" {
   }
 }
 
-variable "setup_desktop" {
+variable "setup_server" {
   type        = bool
   default     = false
   nullable    = false
-  description = "Require a verified Mac Desktop connection during the reviewed purchase."
+  description = "Keep the reviewed apply open through encrypted installation and Goose server verification."
 }
 
-# A failed pairing must never mark the server for replacement.
-resource "terraform_data" "desktop" {
-  count = var.setup_desktop ? 1 : 0
+# A failed setup check must never mark the server for replacement.
+resource "terraform_data" "setup" {
+  count = var.setup_server ? 1 : 0
   input = {
     run_id = var.run_id
     ids = {

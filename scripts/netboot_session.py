@@ -1,4 +1,4 @@
-"""Run a saved local Terraform apply through one synchronous Desktop handoff."""
+"""Run a saved local Terraform apply through one synchronous server check."""
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
@@ -131,7 +131,7 @@ def _capture(fd: int, output: bytearray, started: threading.Event, stop: threadi
             cursor = end + 1
             if event["type"] == "provision_start":
                 hook = event["hook"]
-                _check(not started.is_set() and hook["resource"]["addr"] == "terraform_data.desktop[0]"
+                _check(not started.is_set() and hook["resource"]["addr"] == "terraform_data.setup[0]"
                        and hook["provisioner"] == "local-exec")
                 started.set()
 
@@ -180,7 +180,7 @@ def _client(server: socket.socket, process: subprocess.Popen[bytes],
 
 def apply(command: list[str], env: dict[str, str], run: Path, run_id: str,
           on_events: _EVENTS, complete: _COMPLETE) -> None:
-    """Keep the native writer locked until the caller verifies the live Desktop."""
+    """Keep the native writer locked until the caller verifies the live server."""
     output = bytearray()
     state = run / "terraform/terraform.tfstate"
     process = None

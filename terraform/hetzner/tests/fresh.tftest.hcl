@@ -23,6 +23,7 @@ run "fresh" {
 
   assert {
     condition = (
+      length(terraform_data.setup) == 0 &&
       hcloud_server.brain.firewall_ids == toset([tonumber(hcloud_firewall.brain.id)]) &&
       toset(hcloud_server.brain.ssh_keys) == toset([hcloud_ssh_key.brain.id]) &&
       length(hcloud_firewall.brain.rule) == 0 &&
@@ -50,19 +51,19 @@ run "reject_multibyte_seed_over_limit" {
   expect_failures = [var.user_data]
 }
 
-run "desktop_after_create" {
+run "server_after_create" {
   command = plan
   variables {
-    setup_desktop = true
+    setup_server = true
   }
   assert {
     condition = (
-      length(terraform_data.desktop) == 1 &&
-      terraform_data.desktop[0].input.run_id == var.run_id &&
-      terraform_data.desktop[0].input.ids["hcloud_server.brain"] == tonumber(hcloud_server.brain.id) &&
-      terraform_data.desktop[0].input.ids["hcloud_firewall.brain"] == tonumber(hcloud_firewall.brain.id) &&
-      terraform_data.desktop[0].input.ids["hcloud_ssh_key.brain"] == tonumber(hcloud_ssh_key.brain.id)
+      length(terraform_data.setup) == 1 &&
+      terraform_data.setup[0].input.run_id == var.run_id &&
+      terraform_data.setup[0].input.ids["hcloud_server.brain"] == tonumber(hcloud_server.brain.id) &&
+      terraform_data.setup[0].input.ids["hcloud_firewall.brain"] == tonumber(hcloud_firewall.brain.id) &&
+      terraform_data.setup[0].input.ids["hcloud_ssh_key.brain"] == tonumber(hcloud_ssh_key.brain.id)
     )
-    error_message = "Wait for Desktop with the three independently checked Hetzner IDs for this run."
+    error_message = "Wait for server verification with the three independently checked Hetzner IDs for this run."
   }
 }

@@ -7,9 +7,10 @@ import re
 import time
 from typing import Any
 
+import goose_server
 import hetzner
 import installer_console
-import mac_desktop
+import mac_prompt
 import netboot_credentials as credentials
 import netboot_recovery as recovery
 
@@ -30,8 +31,9 @@ def binding(ledger: Json) -> str:
 def require_initial(ledger: Json) -> None:
     require(ledger["method"] == "terraform-netboot" and ledger["stage"] == "disk-approved"
             and type(ledger["server_id"]) is int and ledger["server_id"] > 0
-            and ledger.get("write_pending") is None and not ledger.get("desktop_paired")
-            and not any(key in ledger for key in ("tailnet_ip", "tailnet_node_id", "ssh_pin", "tls_pin", "pending_ssh_qr")),
+            and ledger.get("write_pending") is None
+            and not any(key in ledger for key in ("tailnet_ip", "tailnet_node_id", "ssh_pin", "tls_pin",
+                                                 "pairing_sha256", "pending_ssh_qr")),
             "Expected initial enrollment on a disk-approved server. Preserve any existing console pins.")
 
 
@@ -88,6 +90,7 @@ def enroll(run: Path, ledger: Json, key: str | None, browser: bool, ask_key: boo
 
     if browser:
         require(key is None and not ask_key, "Unset TS_AUTHKEY and omit --ask-key before choosing --browser.")
+        mac_prompt.require_owner_tty()
     elif key is not None:
         credentials.checked("TS_AUTHKEY", key)
     else:
@@ -104,8 +107,7 @@ def enroll(run: Path, ledger: Json, key: str | None, browser: bool, ask_key: boo
                 begin()
                 frame = browser_qr(console, frame)
             require(frame.startswith(b"https://"), "Expected a private browser sign-in QR.")
-            installer_console.open_login([frame.decode("ascii")])
-            print("Approve only the expected ai-brain in your Mac browser.")
+            installer_console.show_login([frame.decode("ascii")])
             return
         if not request:
             raise SystemExit("Expected a fresh enrollment QR for this installed server.")
@@ -130,8 +132,8 @@ def parse_ssh(frame: bytes, ledger: Json) -> tuple[str, str, str, str]:
 
 def require_node(node: str, ip: str) -> None:
     require(isinstance(node, str) and re.fullmatch("[A-Za-z0-9]{1,32}", node), "Invalid Tailscale peer ID.")
-    status = json.loads(mac_desktop.capture("tailscale", "status", "--json"))
-    mac_desktop.require_peer(status, ip)
+    status = json.loads(goose_server.capture("tailscale", "status", "--json"))
+    goose_server.require_peer(status, ip)
     matches = [peer for peer in status["Peer"].values()
                if peer.get("ID") == node or peer.get("HostName") == "ai-brain" and peer.get("Online") is True]
     require(len(matches) == 1 and matches[0].get("ID") == node, "Verify the exact peer on the Mac's tailnet.")

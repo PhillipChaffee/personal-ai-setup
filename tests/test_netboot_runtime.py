@@ -43,36 +43,97 @@ class PinnedRuntime(unittest.TestCase):
             shutil.copyfile(ROOT / credentials, source / credentials)
             git("add", ".")
             git("commit", "-qm", "credential-aware runtime")
+            # f6a06f2 can take Together credentials but unconditionally opens a browser on enroll.
+            credentials_only = git("rev-parse", "HEAD")
+            (source / "scripts/netboot_enrollment.py").touch()
+            git("add", ".")
+            git("commit", "-qm", "key enrollment runtime")
             current = git("rev-parse", "HEAD")
             (source / "scripts/netboot_install.py").touch()
             git("add", ".")
             git("commit", "-qm", "supervised runtime")
             supervised = git("rev-parse", "HEAD")
-            (skill / "runtime.rev").write_text(supervised)
+            (source / SKILL / "scripts").mkdir(parents=True)
+            (source / SKILL / "scripts/goose_server.py").touch()
+            git("add", ".")
+            git("commit", "-qm", "server runtime")
+            server = git("rev-parse", "HEAD")
+            (skill / "runtime.rev").write_text(server)
             together, enrollment = secrets.token_hex(), secrets.token_hex()
             ledger = run / "ledger.json"
-            for revision in (old, current, supervised):
-                ledger.write_text(json.dumps(dict(method="terraform-netboot", runtime_rev=revision)))
-                ledger.chmod(0o600)
-                for command, args, allowed in (
-                        ("status", [], ""), ("resume", ["--step", "desktop"], ""),
-                        ("apply", ["--approve", "code"], ""),
-                        ("apply", ["--approve", "code", "--backup", "/separate.age"],
-                         "TOGETHER_API_KEY TS_AUTHKEY" if revision == supervised else ""),
-                        ("resume", ["--step", "enroll"], "TS_AUTHKEY"),
-                        ("resume", ["--step", "enroll", "--browser"], "TS_AUTHKEY"),
-                        ("resume", ["--step", "enroll", "--ask-key"], "TS_AUTHKEY"),
-                        ("resume", ["--step=together", "--ask-key"], "TOGETHER_API_KEY"),
-                        ("resume", ["--step=together"], "TOGETHER_API_KEY"),
-                        ("resume", ["--ip", "100.64.0.1", "--step", "together"], "TOGETHER_API_KEY")):
-                    with self.subTest(revision=revision, args=args):
-                        credentials = dict(TOGETHER_API_KEY=together, TS_AUTHKEY=enrollment)
-                        if "--ask-key" in args or "--browser" in args:
-                            credentials[allowed] = ""  # An explicit empty key must reach validation.
-                        proc = subprocess.run([sys.executable, "-IB", str(skill / LAUNCHER), "--checkout", str(source),
-                                               command, str(run), *args], env=env | credentials, capture_output=True, text=True)
+            apply = ["--approve", "code", "--backup", "/separate.age"]
+            receipt = ["--step", "recover", "--approve-disk", "a"*64, "--backup", "/file"]
+            keys = "TOGETHER_API_KEY TS_AUTHKEY"
+            for revision, command, args, allowed in (
+                    (old, "status", [], ""),
+                    (old, "destroy", ["--approve", "code"], ""),
+                    (old, "plan", [], ""),
+                    (old, "apply", ["--approve", "code"], ""),
+                    (old, "resume", ["--step", "verify-guest"], ""),
+                    (old, "resume", ["--step", "enroll"], None),
+                    (old, "resume", ["--step=together"], None),
+                    (old, "resume", receipt, None),
+                    (credentials_only, "resume", ["--step=enroll"], None),
+                    (credentials_only, "resume", ["--step=together"], "TOGETHER_API_KEY"),
+                    (current, "resume", receipt, ""),
+                    (current, "resume", ["--step=unlock"], None),
+                    (current, "resume", ["--step", "admin-password"], None),
+                    (current, "resume", ["--step", "enroll"], "TS_AUTHKEY"),
+                    (current, "resume", ["--ip", "100.64.0.1", "--step=together"], "TOGETHER_API_KEY"),
+                    (current, "resume", ["--step", "enroll", "--browser"], None),
+                    (current, "resume", ["--step", "enroll", "--ask-key"], None),
+                    (current, "resume", ["--step=together", "--ask-key"], None),
+                    (supervised, "status", [], ""),
+                    (supervised, "destroy", [], ""),
+                    (supervised, "plan", ["--through-desktop"], None),
+                    (supervised, "apply", apply, None),
+                    (supervised, "apply", [*apply, "--ask-keys"], None),
+                    (supervised, "apply", [*apply, "--unlock-once"], None),
+                    (supervised, "resume", ["--step", "desktop"], None),
+                    (supervised, "resume", ["--step", "verify-guest", "--step", "desktop"], None),
+                    (supervised, "resume", ["--step", "recover"], None),
+                    (supervised, "resume", ["--step", "inspect-disk"], ""),
+                    (supervised, "resume", ["--step", "unlock-console"], ""),
+                    (server, "plan", ["--through-server"], ""),
+                    (server, "resume", ["--step", "verify-server"], ""),
+                    (server, "resume", ["--step=pairing"], ""),
+                    (server, "resume", ["--step", "recover"], ""),
+                    (server, "apply", apply, ""),
+                    (server, "apply", [*apply, "--unlock-once", "--unlock-once"], ""),
+                    (server, "apply", [*apply, "--unlock-once"], keys),
+                    (server, "apply", [*apply, "--unlock-once", "--ask-keys"], keys),
+                    (server, "resume", ["--step", "enroll"], "TS_AUTHKEY"),
+                    (server, "resume", ["--step", "enroll", "--browser"], "TS_AUTHKEY"),
+                    (server, "resume", ["--step", "enroll", "--ask-key"], "TS_AUTHKEY"),
+                    (server, "resume", ["--step=together", "--ask-key"], "TOGETHER_API_KEY")):
+                with self.subTest(revision=revision, args=args):
+                    before = json.dumps(dict(method="terraform-netboot", runtime_rev=revision, server_id=10))
+                    ledger.write_text(before)
+                    ledger.chmod(0o600)
+                    secrets_env = dict(TOGETHER_API_KEY=together, TS_AUTHKEY=enrollment)
+                    if allowed and ("--ask-key" in args or "--browser" in args):
+                        secrets_env[allowed] = ""  # An explicit empty key must reach validation.
+                    proc = subprocess.run([sys.executable, "-IB", str(skill / LAUNCHER), "--checkout", str(source),
+                                           command, str(run), *args], env=env | secrets_env, capture_output=True, text=True)
+                    if allowed is None:
+                        self.assertNotEqual(proc.returncode, 0)
+                        self.assertIn("original", proc.stderr)
+                        self.assertEqual(proc.stdout, "")
+                    else:
                         self.assertEqual(proc.returncode, 0, proc.stderr)
-                        self.assertEqual(proc.stdout.strip(), allowed if revision != old else "")
+                        self.assertEqual(proc.stdout.strip(), allowed)
+                    self.assertEqual(ledger.read_text(), before)
+
+            # The compatibility command uses the verified cache populated above, never the new pin.
+            shutil.copyfile(ROOT / SKILL / "scripts/mac_prompt.py", skill / "scripts/mac_prompt.py")
+            ledger.write_text(json.dumps(dict(method="terraform-netboot", runtime_rev=supervised, server_id=10)))
+            proc = subprocess.run([sys.executable, "-IB", "-c",
+                                   "import sys; sys.path.insert(0,sys.argv.pop(1)); import mac_prompt; mac_prompt.main()",
+                                   str(skill / "scripts"), "recover-netboot", str(run), "10"],
+                                  env=env, capture_output=True, text=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("original", proc.stderr)
+            self.assertEqual(proc.stdout, "")
 
     def test_offline_pins_render_the_same_bytes_and_preserve_the_operator_checkout(self):
         with tempfile.TemporaryDirectory() as name:

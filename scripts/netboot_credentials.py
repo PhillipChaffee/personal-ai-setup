@@ -2,8 +2,9 @@
 import argparse
 import os
 import re
-import subprocess
 import sys
+
+import mac_prompt
 
 AUTH_KEY = re.compile(r"tskey-auth-[A-Za-z0-9]{8,32}-[A-Za-z0-9_-]{20,128}")
 PROMPTS = {
@@ -18,10 +19,10 @@ def checked(name: str, value: str) -> str:
         raise SystemExit(f"Invalid {name}. Keep the project management credential separate.")
     if name == "TS_AUTHKEY" and AUTH_KEY.fullmatch(value):
         return value
-    if name == "TOGETHER_API_KEY" and not value.startswith(("tskey-", "tgo_")):
-        # Legacy project keys are opaque. A modern project prefix alone carries no key material.
+    if name == "TOGETHER_API_KEY" and not re.match(r"(?:tskey-|tgo_|gh[pousr]_|github_pat_|glpat-|sk-)", value):
+        # Legacy project keys are opaque. This is a local typo check, not provider authentication.
         body = value.removeprefix("tgp_v1_")
-        if re.fullmatch(r"[A-Za-z0-9._=-]+", body) and re.search(r"[A-Za-z0-9]", body):
+        if re.fullmatch(r"[A-Za-z0-9._=-]{16,}", body) and re.search(r"[A-Za-z0-9]", body):
             return value
     raise SystemExit("Invalid TS_AUTHKEY." if name == "TS_AUTHKEY" else "Invalid TOGETHER_API_KEY.")
 
@@ -29,19 +30,7 @@ def checked(name: str, value: str) -> str:
 def ask(name: str) -> str:
     if sys.platform != "darwin" or name not in PROMPTS:
         raise SystemExit("Use the owner's Mac for a private Tailscale or Together prompt.")
-    script = f'''activate
-set replyRecord to display dialog "{PROMPTS[name]}" default answer "" with hidden answer buttons {{"Cancel", "Continue"}} default button "Continue" cancel button "Cancel" with title "Private Brain Setup" giving up after 300
-if gave up of replyRecord then error number -128
-return text returned of replyRecord
-'''
-    try:
-        result = subprocess.run(["/usr/bin/osascript", "-"], input=script.encode(), capture_output=True,
-                                timeout=310, env={})
-        if result.returncode == 0 and result.stdout.endswith(b"\n"):
-            return checked(name, result.stdout[:-1].decode("ascii"))
-    except (OSError, UnicodeError, subprocess.SubprocessError):
-        pass
-    raise SystemExit("Private credential entry cancelled, unavailable or timed out.")
+    return checked(name, mac_prompt.hidden_input(PROMPTS[name] + " (hidden) "))
 
 
 def take(args: argparse.Namespace) -> None:

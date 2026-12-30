@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 from types import SimpleNamespace
 import unittest
@@ -61,6 +62,49 @@ class HeldLock(unittest.TestCase):
             self.fail("Recovery silently reacquired a released lock.")
 
 
+class OwnerConfirmation(unittest.TestCase):
+    def test_disk_return_requires_a_live_foreground_terminal(self):
+        program = """
+import fcntl, os, sys, termios
+if os.isatty(0):
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+sys.path[:0] = sys.argv[1:]
+import netboot_recovery
+netboot_recovery.confirm_disk({"server_id": 13, "disk_serial": "HC-42"}, lambda: None)
+"""
+        command = [sys.executable, "-IB", "-c", program, str(ROOT / "scripts"),
+                   str(ROOT / "skills/setup-hetzner-brain/scripts")]
+        env = {"PATH": os.environ["PATH"]}
+        result = subprocess.run(command, env=env, input=b"\n", capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(b"HC-42", result.stdout)
+        cases = ((b"", b"cancel\n"), (b"", b"\n"), (b"", b"\n\n"), (b"cancel", b"\n"))
+        for pending, answer in cases:
+            with self.subTest(pending=pending, answer=answer), ExitStack() as stack:
+                master, slave = os.openpty()
+                stack.callback(os.close, slave)
+                if pending:
+                    os.write(master, pending)
+                p = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, start_new_session=True, env=env)
+                stack.callback(p.wait, timeout=4)
+                stack.callback(p.kill)
+                stack.callback(os.close, master)
+                prompt = b""
+                while b"to cancel." not in prompt:
+                    self.assertTrue(select.select([master], [], [], 5)[0], prompt)
+                    prompt += os.read(master, 4096)
+                    self.assertLess(len(prompt), 4096)
+                self.assertIn(b"HC-42", prompt)
+                self.assertIn(b"Press Return", prompt)
+                os.write(master, answer)
+                # A macOS terminal session can wait at exit until the master drains output.
+                deadline = time.monotonic() + 6
+                while p.poll() is None and time.monotonic() < deadline:
+                    if select.select([master], [], [], 0.1)[0]:
+                        os.read(master, 4096)
+                self.assertEqual(p.wait(timeout=2) == 0, not pending and answer == b"\n")
+
+
 @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "Install age and age-keygen.")
 class FreshInstall(unittest.TestCase):
     def setUp(self):
@@ -105,10 +149,10 @@ class FreshInstall(unittest.TestCase):
         self.line = bytearray()
         self.console = SimpleNamespace(size=(1280, 800), frame=lambda *a, **kw: self.frame, press=self.press)
         self.change_after = lambda event: None
-        self.answer = {"ERASE": f"ERASE {self.digest}\n".encode(), "UNLOCK": b"UNLOCK 13\n"}
-        reader, writer = os.pipe()
-        self.writer = self.stack.enter_context(os.fdopen(writer, "wb", buffering=0))
-        self.replace(sys, "stdin", self.stack.enter_context(os.fdopen(reader)))
+        self.answer = {"ERASE": b"\n"}
+        self.replace(post.mac_prompt, "require_owner_tty", lambda: None)
+        self.replace(termios, "tcflush", lambda fd, control: None)
+        self.fresh_input()
         self.output = io.StringIO()
         self.replace(sys, "stdout", self.output)
         self.replace(self.output, "flush", self.respond)
@@ -119,19 +163,22 @@ class FreshInstall(unittest.TestCase):
         self.replace(post.installer_console, "unlock_prompt", lambda size, frame: self.events[-1] == "power-on")
         self.replace(post, "ssh", self.read_guest)
         self.replace(post, "finish_setup", self.setup_guest)
-        self.replace(post.mac_desktop, "connect", self.connect)
-        profile = self.root / "profile"
-        profile.write_text("{}")
-        self.replace(post.mac_desktop, "PROFILE", profile)
+        self.replace(post.goose_server, "verify", self.check_server)
+        self.pairing_key = secrets.token_hex(32)
         peer = dict(ID="n123CNTRL", HostName="ai-brain", Online=True, TailscaleIPs=[self.ip])
         status = json.dumps(dict(Peer={"known": peer}, BackendState="Running"))
-        self.replace(post.mac_desktop, "capture", lambda *a: status)
+        self.replace(post.goose_server, "capture", lambda *a: status)
         self.replace(post.mac_prompt, "launch", self.fail)
-        self.replace(post.installer_console, "open_login", self.fail)
+        self.replace(post.installer_console, "show_login", self.fail)
         self.replace(post.credentials, "ask", self.fail)
         self.elapsed = 0
         self.replace(time, "sleep", self.pause)
         self.replace(time, "monotonic", lambda: self.elapsed)
+
+    def fresh_input(self):
+        reader, writer = os.pipe()
+        self.writer = self.stack.enter_context(os.fdopen(writer, "wb", buffering=0))
+        self.replace(sys, "stdin", self.stack.enter_context(os.fdopen(reader)))
 
     def replace(self, obj, name, value):
         self.stack.enter_context(patch.object(obj, name, value))
@@ -144,7 +191,9 @@ class FreshInstall(unittest.TestCase):
     def refresh(self):
         recovery.require(recovery.load_ledger(self.run) == self.ledger, "Changed during installation.")
         if self.ledger["stage"] == "disk-approved" and self.frame == self.session.ack:
-            self.power = "off"
+            if "off" not in self.events:
+                self.power = "off"
+                self.event("off")
         if self.ledger["power"] != self.power:
             self.ledger["power"] = self.power
             recovery.write_ledger(self.run, self.ledger)
@@ -156,8 +205,6 @@ class FreshInstall(unittest.TestCase):
     def respond(self):
         for name in self.answer:
             if name in self.output.getvalue() and name not in self.events:
-                if name == "UNLOCK":
-                    self.assertEqual((self.power, self.ledger["stage"]), ("off", "disk-approved"))
                 self.event(name)
                 if self.answer[name] is None:
                     self.writer.close()
@@ -222,38 +269,41 @@ class FreshInstall(unittest.TestCase):
         self.installed = True
         self.event("setup")
 
-    def connect(self, ip, tls, pin, public, password):
+    def check_server(self, ip, tls, pin, public, password):
         self.assertEqual((ip, tls, pin), (self.ip, self.tls, "SHA256:" + self.pin))
         self.assertTrue(password == self.session.passwords[1])
-        self.event("desktop")
-        return secrets.token_hex(32)
+        self.event("verify-server")
+        return self.pairing_key
 
     def complete(self):
         self.install.complete(self.run, self.ledger, self.inputs, self.refresh, self.lock)
 
-    def test_fresh_guest_reaches_verified_desktop_with_one_of_each_input(self):
+    def test_fresh_guest_reaches_verified_server_with_one_of_each_input(self):
         receipt = self.session.receipt
         self.complete()
-        self.assertEqual(self.events, ["ERASE", "receipt", "UNLOCK", "power-on", "unlock",
-                                       "enroll", "dismiss", "setup", "desktop"])
+        self.assertEqual(self.events, ["ERASE", "receipt", "off", "power-on", "unlock",
+                                       "enroll", "dismiss", "setup", "verify-server"])
         self.assertEqual(self.ledger, recovery.load_ledger(self.run))
-        self.assertEqual(self.ledger["stage"], "desktop-verified")
+        self.assertEqual(self.ledger["stage"], "setup-verified")
         self.assertEqual(self.ledger["boot_id"], self.boot)
-        self.assertTrue(self.ledger["desktop_paired"])
+        self.assertEqual(self.ledger["pairing_sha256"], hashlib.sha256(self.pairing_key.encode()).hexdigest())
         primary, = self.run.glob("recovery-*.age")
         self.assertFalse(primary.samefile(self.inputs.backup))
         self.assertEqual(primary.read_bytes(), self.inputs.backup.read_bytes())
         output = self.output.getvalue()
+        self.assertIn("Press Return", output)
+        self.assertIn("Waiting for the installer to power off", output)
+        self.assertIn("Verifying the private Goose server", output)
         for value in ("test project", "trial", "13", "HC-42", "163840000000", self.digest):
             self.assertIn(value, output)
         visible = output + repr(self.inputs) + json.dumps(self.ledger)
-        for secret in (receipt, *self.session.passwords, self.inputs.ts_authkey, self.inputs.together_api_key):
+        for secret in (receipt, self.pairing_key, *self.session.passwords, self.inputs.ts_authkey, self.inputs.together_api_key):
             self.assertFalse(secret in visible)
         with self.assertRaises(SystemExit):
             self.complete()
-        self.assertEqual(self.events[-1], "desktop")
+        self.assertEqual(self.events[-1], "verify-server")
 
-    def test_preloaded_erase_is_invalid_even_for_this_offer(self):
+    def test_preloaded_return_cannot_authorize_erasure(self):
         self.writer.write(self.answer["ERASE"])
         with self.assertRaises(SystemExit):
             self.complete()
@@ -266,10 +316,10 @@ class FreshInstall(unittest.TestCase):
         self.assertEqual(self.events, ["ERASE"])
         self.assertFalse(self.line or self.inputs.backup.exists())
 
-    def test_blank_wrong_or_extra_erase_never_sends_a_receipt(self):
-        for response in (b"\n", b"yes\n", b"ERASE " + secrets.token_hex(32).encode() + b"\n",
-                         self.answer["ERASE"] + self.answer["UNLOCK"]):
+    def test_typed_or_extra_erase_never_sends_a_receipt(self):
+        for response in (b"yes\n", b"ERASE " + secrets.token_hex(32).encode() + b"\n", b"\n\n", b" \n"):
             with self.subTest(response=response):
+                self.fresh_input()
                 self.events.clear()
                 self.answer["ERASE"] = response
                 with self.assertRaises(SystemExit):
@@ -277,13 +327,16 @@ class FreshInstall(unittest.TestCase):
                 self.assertEqual(self.events, ["ERASE"])
                 self.assertFalse(self.line or self.inputs.backup.exists())
 
-    def test_declining_unlock_preserves_copies_and_does_not_power_on(self):
-        self.answer["UNLOCK"] = b"UNLOCK 12\n"
+    def test_missing_copy_at_shutdown_blocks_power_on(self):
+        def drop(event):
+            if event == "off":
+                self.inputs.backup.unlink()
+        self.change_after = drop
         with self.assertRaises(SystemExit):
             self.complete()
-        self.assertEqual(self.events, ["ERASE", "receipt", "UNLOCK"])
+        self.assertEqual(self.events, ["ERASE", "receipt", "off"])
         self.assertEqual(self.ledger["stage"], "disk-approved")
-        self.assertTrue(self.inputs.backup.exists())
+        self.assertTrue(list(self.run.glob("recovery-*.age")))
 
     def test_offer_changed_after_consent_never_receives_input(self):
         def replace_offer(event):
@@ -304,6 +357,51 @@ class FreshInstall(unittest.TestCase):
             self.complete()
         self.assertEqual(self.events, ["ERASE"])
         self.assertFalse(self.line or self.inputs.backup.exists())
+
+    def interrupt_receipt(self, during_entry):
+        def guard():
+            if self.ledger["stage"] == "receipt-pending" and (self.line or not during_entry):
+                raise SystemExit("Lost Terraform writer")
+
+        with self.assertRaisesRegex(SystemExit, "Lost Terraform writer"):
+            self.install.complete(self.run, self.ledger, self.inputs, self.refresh, self.lock, guard=guard)
+        self.assertEqual(self.events, ["ERASE"])
+        self.assertEqual(bool(self.line), during_entry)
+        self.assertEqual(self.frame, self.session.offer)
+        self.assertEqual(recovery.load_ledger(self.run)["stage"], "receipt-pending")
+        self.assertTrue(self.inputs.backup.exists())
+
+    def test_disconnect_before_receipt_keeps_all_keys_out_of_the_console(self):
+        self.interrupt_receipt(False)
+
+    def test_disconnect_during_receipt_withholds_return(self):
+        self.interrupt_receipt(True)
+
+    def test_offer_change_during_receipt_withholds_return(self):
+        def change(code):
+            self.assertNotEqual(code, post.enrollment.RETURN)
+            self.line.append(code)
+            self.frame = b"unexpected"
+
+        self.console.press = change
+        with self.assertRaises(SystemExit):
+            self.complete()
+        self.assertTrue(self.line)
+        self.assertEqual(self.events, ["ERASE"])
+        self.assertEqual(recovery.load_ledger(self.run)["stage"], "receipt-pending")
+
+    def test_shutdown_proof_lost_during_copy_check_blocks_power_on(self):
+        original = post.read_copies
+
+        def power_changed(run, ledger):
+            result = original(run, ledger)
+            self.power = "running"
+            return result
+
+        with patch.object(post, "read_copies", power_changed), self.assertRaises(SystemExit):
+            self.complete()
+        self.assertEqual(self.events, ["ERASE", "receipt", "off"])
+        self.assertNotIn("unlock_console", self.ledger)
 
     def test_unconfirmed_receipt_leaves_durable_pending_intent(self):
         def wrong_ack(event):
@@ -371,7 +469,7 @@ class FreshInstall(unittest.TestCase):
     def test_last_verified_boot_survives_an_interrupted_recheck(self):
         self.complete()
         self.ledger.pop("last_verified_boot", None)
-        post.begin_recheck(self.run, self.ledger, "desktop")
+        post.begin_recheck(self.run, self.ledger, "verify-server")
         saved = recovery.load_ledger(self.run)
         self.assertIsNone(saved["boot_id"])
         self.assertEqual(saved.get("last_verified_boot"), self.boot)
@@ -397,7 +495,7 @@ class FreshInstall(unittest.TestCase):
         self.boot = str(uuid.uuid4())
         peer = dict(ID="other", HostName="ai-brain", Online=True, TailscaleIPs=[self.ip])
         status = json.dumps(dict(Peer={"other": peer}, BackendState="Running"))
-        self.replace(post.mac_desktop, "capture", lambda *args: status)
+        self.replace(post.goose_server, "capture", lambda *args: status)
         with self.assertRaises(SystemExit):
             post.postboot(self.run, self.ledger, SimpleNamespace(step="verify-guest", ip=None, ssh_pin=None))
         self.assertIsNone(recovery.load_ledger(self.run)["boot_id"])
@@ -516,14 +614,14 @@ class FreshInstall(unittest.TestCase):
         self.assertEqual(self.events, ["ERASE", "receipt"])
         self.assertEqual(recovery.load_ledger(self.run)["write_pending"], "destroy")
 
-    def test_lost_run_lock_during_unlock_approval_blocks_power_on(self):
+    def test_lost_run_lock_after_installation_blocks_power_on(self):
         def release(event):
-            if event == "UNLOCK":
+            if event == "off":
                 fcntl.flock(self.lock, fcntl.LOCK_UN)
         self.change_after = release
         with self.assertRaises(SystemExit):
             self.complete()
-        self.assertEqual(self.events, ["ERASE", "receipt", "UNLOCK"])
+        self.assertEqual(self.events, ["ERASE", "receipt", "off"])
 
     def test_interrupted_unlock_does_not_repeat_or_rearm(self):
         def disconnect(code):
@@ -536,7 +634,7 @@ class FreshInstall(unittest.TestCase):
         for _ in range(2):
             with self.assertRaises(SystemExit):
                 self.complete()
-        self.assertEqual(self.events, ["ERASE", "receipt", "UNLOCK", "power-on", "interrupted"])
+        self.assertEqual(self.events, ["ERASE", "receipt", "off", "power-on", "interrupted"])
 
     def test_session_loss_after_pinning_does_not_dismiss_the_ssh_prompt(self):
         refresh = self.refresh
@@ -550,16 +648,16 @@ class FreshInstall(unittest.TestCase):
         self.assertEqual(self.events[-1], "enroll")
         self.assertEqual(recovery.load_ledger(self.run)["pending_ssh_qr"]["boot_id"], self.boot)
 
-    def test_lost_desktop_record_cannot_finish_apply(self):
+    def test_lost_server_record_cannot_finish_apply(self):
         write = recovery.write_ledger
         def drop_final(run, ledger):
-            if ledger["stage"] != "desktop-verified":
+            if ledger["stage"] != "setup-verified":
                 write(run, ledger)
         self.replace(recovery, "write_ledger", drop_final)
         with self.assertRaises(SystemExit):
             self.complete()
-        self.assertEqual(self.events[-1], "desktop")
-        self.assertEqual(recovery.load_ledger(self.run)["stage"], "setup-verified")
+        self.assertEqual(self.events[-1], "verify-server")
+        self.assertNotEqual(recovery.load_ledger(self.run)["stage"], "setup-verified")
 
     def test_unexpected_prompt_is_not_a_wait_signal(self):
         self.replace(post, "inspect_console", lambda *a: "join")
@@ -581,8 +679,8 @@ class FreshInstall(unittest.TestCase):
         self.assertGreaterEqual(len(set(checks)), 80)
         self.assertFalse(self.line or self.events)
 
-    def test_partial_approval_cannot_block_forever(self):
-        self.answer["ERASE"] = b"ERA"
+    def test_missing_return_cannot_block_forever(self):
+        self.answer["ERASE"] = b""
         original = select.select
         def poll(read, write, error, timeout):
             ready = original(read, write, error, 0)

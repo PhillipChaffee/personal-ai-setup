@@ -1,4 +1,4 @@
-"""Exercise the one-apply gate without a cloud provider or a Desktop profile."""
+"""Exercise the one-apply gate without a cloud provider or a server profile."""
 from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
@@ -59,13 +59,13 @@ class Session(unittest.TestCase):
 
     def apply_with_local_provider(self, finish):
         module = (ROOT / "terraform/hetzner/main.tf").read_text()
-        provisioner = module.split('resource "terraform_data" "desktop"')[1].split(
+        provisioner = module.split('resource "terraform_data" "setup"')[1].split(
             'provisioner "local-exec"', 1)[1].split("\n}", 1)[0]
         hcl = f'''
 resource "terraform_data" "source" {{
   input = {json.dumps({"ids": IDS, "run_id": "trial"})}
 }}
-resource "terraform_data" "desktop" {{
+resource "terraform_data" "setup" {{
   count = 1
   input = terraform_data.source.output
   provisioner "local-exec"{provisioner}
@@ -110,13 +110,13 @@ resource "terraform_data" "desktop" {{
         self.assertFalse((self.workspace / ".terraform.tfstate.lock.info").exists())
         state = json.loads((self.workspace / "terraform.tfstate").read_bytes())
         instances = {r["name"]: r["instances"][0] for r in state["resources"]}
-        self.assertEqual(instances["desktop"]["status"], "tainted")
+        self.assertEqual(instances["setup"]["status"], "tainted")
         self.assertNotIn("status", instances["source"])
 
         self.terraform("plan", "-out=retry.tfplan")
         retry = json.loads(self.terraform("show", "-json", "retry.tfplan"))
         actions = {r["address"]: r["change"]["actions"] for r in retry["resource_changes"]}
-        self.assertEqual(actions, {"terraform_data.source": ["no-op"], "terraform_data.desktop[0]": ["delete", "create"]})
+        self.assertEqual(actions, {"terraform_data.source": ["no-op"], "terraform_data.setup[0]": ["delete", "create"]})
 
         self.terraform("plan", "-destroy", "-out=destroy.tfplan")
         retire = json.loads(self.terraform("show", "-json", "destroy.tfplan"))
@@ -126,7 +126,7 @@ resource "terraform_data" "desktop" {{
         self.assertNotIn(b'"provision_start"', events)
         self.assertEqual(json.loads((self.workspace / "terraform.tfstate").read_bytes())["resources"], [])
 
-    def simulate(self, *, callback=None, marker="terraform_data.desktop[0]", request=None,
+    def simulate(self, *, callback=None, marker="terraform_data.setup[0]", request=None,
                  lock=True, state=None, client="", prelude="", after="", code=0):
         progress = json.dumps({"type": "provision_start", "hook": {
             "resource": {"addr": marker}, "provisioner": "local-exec"}})
@@ -168,7 +168,7 @@ with Path("terraform.tfstate").open("wb") as state:
             {"request": {"ids": {**IDS, "hcloud_server.brain": "13"}, "run_id": "trial"}},
             {"request": {"ids": {**IDS, "hcloud_server.brain": 14}, "run_id": "trial"}},
             {"request": {"ids": IDS, "run_id": "trial", "command": "unused"}},
-            {"marker": "terraform_data.desktop[1]"},
+            {"marker": "terraform_data.setup[1]"},
             {"lock": False},
         ]:
             with self.subTest(change=change), self.assertRaises(RuntimeError):
@@ -321,7 +321,7 @@ with Path("terraform.tfstate").open("wb") as state:
     def test_duplicate_provisioning_events_fail(self):
         with self.assertRaises(RuntimeError):
             self.simulate(after='print(\'{"type":"provision_start","hook":{"resource":'
-                          '{"addr":"terraform_data.desktop[0]"},"provisioner":"local-exec"}}\')')
+                          '{"addr":"terraform_data.setup[0]"},"provisioner":"local-exec"}}\')')
         self.assertEqual(self.completed, [IDS])
 
     def test_shutdown_terminates_descendants_that_ignore_term(self):

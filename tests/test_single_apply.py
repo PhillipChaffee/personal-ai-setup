@@ -12,12 +12,12 @@ from unittest.mock import patch
 import test_netboot_lifecycle as lifecycle
 
 brain = lifecycle.netboot
-MARKER = "terraform_data.desktop[0]"
-LOCAL = {"address": MARKER, "mode": "managed", "type": "terraform_data", "name": "desktop", "index": 0,
+MARKER = "terraform_data.setup[0]"
+LOCAL = {"address": MARKER, "mode": "managed", "type": "terraform_data", "name": "setup", "index": 0,
          "provider_name": "terraform.io/builtin/terraform"}
 
 
-class ThroughDesktop(lifecycle.ProvisioningFixture):
+class ThroughServer(lifecycle.ProvisioningFixture):
     def setUp(self):
         super().setUp()
         os.environ.pop("TOGETHER_API_KEY", None)
@@ -30,8 +30,6 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
         self.proof = None
         self.calls = []
         self.guarded = False
-        self.profile = self.parent / "settings.json"
-        self.profile.write_text('{"theme":"dark"}')
         self.mocks = ExitStack()
         self.addCleanup(self.mocks.close)
         self.mocks.enter_context(redirect_stderr(io.StringIO()))
@@ -44,7 +42,7 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
     def terraform(self, run, cmd, *flags, **kwargs):
         self.assertFalse(self.guarded, "A second CLI command entered the active Terraform transaction")
         result = super().terraform(run, cmd, *flags, **kwargs)
-        if cmd == "plan" and self.plan["variables"].get("setup_desktop", {}).get("value"):
+        if cmd == "plan" and self.plan["variables"].get("setup_server", {}).get("value"):
             action = "delete" if "-destroy" in flags else "no-op" if self.proof else "create"
             if action != "delete" or self.proof:
                 after = self.proof or {"input": {"run_id": "test", "ids": {}}}
@@ -59,16 +57,16 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
             return json.dumps(state)
         return result
 
-    def plan_desktop(self):
+    def plan_server(self):
         with patch.dict(os.environ, self.credential):
-            summary = self.cli("plan", *self.first, "--through-desktop")
-        self.assertIn("Desktop", summary)
-        self.assertTrue(json.loads((self.run / "inputs.json").read_text())["setup_desktop"])
+            summary = self.cli("plan", *self.first, "--through-server")
+        self.assertIn("Goose server", summary)
+        self.assertNotIn("Desktop", summary)
+        self.assertTrue(json.loads((self.run / "inputs.json").read_text())["setup_server"])
         for filename in ("inputs.json", "ledger.json", "review.tfplan"):
             self.check_public((self.run / filename).read_text())
-        self.mocks.enter_context(patch.object(brain.mac_desktop, "PROFILE", self.profile))
-        self.mocks.enter_context(patch.object(brain.mac_desktop, "require_quit"))
-        self.capture = self.mocks.enter_context(patch.object(brain.mac_desktop, "capture", side_effect=self.ready))
+        self.tty = self.mocks.enter_context(patch.object(brain.mac_prompt, "require_owner_tty"))
+        self.capture = self.mocks.enter_context(patch.object(brain.goose_server, "capture", side_effect=self.ready))
         self.mocks.enter_context(patch.object(brain.netboot_session, "apply", side_effect=self.session))
         self.completion = self.mocks.enter_context(patch.object(brain.netboot_install, "complete", side_effect=self.guest))
 
@@ -79,8 +77,7 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
             return ""
         if command == "tailscale":
             return json.dumps({"BackendState": "Running", "Self": {"Online": True, "ID": "mac"}, "Peer": {}})
-        self.assertTrue(command.endswith("plutil"))
-        return "1.50.1"
+        self.fail("Unexpected preflight command " + command)
 
     def check_public(self, text):
         for value in self.credential.values():
@@ -106,7 +103,7 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
         try:
             on_events(self.events(self.state), None)
             complete(dict(self.state), lambda: self.assertTrue(self.guarded))
-            self.assertEqual(brain.recovery.load_ledger(run)["stage"], "desktop-verified")
+            self.assertEqual(brain.recovery.load_ledger(run)["stage"], "setup-verified")
             data = {"run_id": run_id, "ids": self.ids}
             uuid = "50d6c654-6e27-4c23-907d-bcfdc844687b"
             self.proof = {"id": uuid, "input": data, "output": data}
@@ -126,17 +123,21 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
         self.assertTrue(inputs.together_api_key == self.credential["TOGETHER_API_KEY"])
         self.check_public(str(inputs))
         refresh()
-        ledger.update(stage="desktop-verified", boot_id="current", desktop_pairing_sha256="4" * 64)
+        ledger.update(stage="setup-verified", boot_id="current", tailnet_ip="100.64.1.2", tls_pin="AB",
+                      pairing_sha256="4" * 64)
         brain.recovery.write_ledger(run, ledger)
 
     def purchase(self, *flags, keys=None):
         with patch.dict(os.environ, self.credential if keys is None else keys):
-            return self.cli("apply", "--approve", self.approve(), "--backup", str(self.backup), *flags)
+            return self.cli("apply", "--approve", self.approve(), "--backup", str(self.backup), "--unlock-once", *flags)
 
-    def test_one_apply_to_desktop_then_noop_and_independent_retirement(self):
-        self.plan_desktop()
+    def test_one_apply_to_server_then_noop_and_independent_retirement(self):
+        self.plan_server()
         output = self.purchase()
-        self.assertIn("desktop-verified", output)
+        self.assertIn("setup-verified", output)
+        self.assertIn("https://100.64.1.2:3284", output)
+        self.assertIn("--step pairing", output)
+        self.assertNotIn("4" * 64, output)
         self.check_public(output + (self.run / "ledger.json").read_text())
         self.cli("plan")
         self.assertIn("No changes", self.cli("apply", "--approve", self.approve()))
@@ -150,7 +151,7 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
         self.assertFalse(self.ids or self.proof)
 
     def test_missing_key_invalid_key_and_cancel_are_pre_purchase(self):
-        self.plan_desktop()
+        self.plan_server()
         for keys in ({}, {"TS_AUTHKEY": ""}, {"TOGETHER_API_KEY": "tgo_invalid"}):
             with self.assertRaises(SystemExit):
                 self.purchase(keys=keys)
@@ -162,30 +163,55 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
             self.purchase("--ask-keys", keys={"TS_AUTHKEY": self.credential["TS_AUTHKEY"]})
             ask.assert_called_once_with("TOGETHER_API_KEY")
 
-    def test_wrong_options_profile_or_backup_cannot_spend(self):
-        self.plan_desktop()
+    def test_obvious_wrong_service_or_truncated_key_cannot_start_a_purchase(self):
+        self.plan_server()
+        for prefix in ("ghp_", "github_pat_", "ghs_", "sk-proj-", "glpat-"):
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(SystemExit, "Invalid TOGETHER_API_KEY"):
+                self.purchase(keys=self.credential | {"TOGETHER_API_KEY": prefix + secrets.token_hex()})
+        for truncated in ("x", "tgp_v1_x"):
+            with self.subTest(truncated=truncated), self.assertRaisesRegex(SystemExit, "Invalid TOGETHER_API_KEY"):
+                self.purchase(keys=self.credential | {"TOGETHER_API_KEY": truncated})
+        self.assertFalse(self.calls)
+
+    def test_wrong_options_missing_owner_tty_or_backup_cannot_spend(self):
+        self.plan_server()
         self.assertEqual(self.calls, [])
         for flags in ([], ["--backup", "relative"], ["--backup", str(self.run / "internal")],
                       ["--backup", str(self.pub)], ["--back", str(self.backup)], ["--backup", str(self.backup)] * 2):
             with self.subTest(flags=flags), patch.dict(os.environ, self.credential), self.assertRaises(SystemExit):
-                self.cli("apply", "--approve", self.approve(), *flags)
-        self.profile.write_text('{"externalGoosed":{"url":"other"}}')
+                self.cli("apply", "--approve", self.approve(), "--unlock-once", *flags)
+        self.tty.side_effect = SystemExit("not the owner's terminal")
         with self.assertRaises(SystemExit):
             self.purchase()
         self.assertEqual(self.calls, [])
 
+    def test_one_boot_permission_is_explicit_and_cannot_be_duplicated(self):
+        self.plan_server()
+        for extra in ([], ["--unlock-once", "--unlock-once"]):
+            with self.subTest(count=len(extra)), patch.dict(os.environ, self.credential), self.assertRaises(SystemExit):
+                self.cli("apply", "--approve", self.approve(), "--backup", str(self.backup), *extra)
+        self.assertFalse(self.calls)
+
+    def test_rejects_an_unreviewed_provider_action(self):
+        self.plan_server()
+        self.plan["action_invocations"] = [{"address": "action.hcloud_server_poweron.boot"}]
+        with self.assertRaises(SystemExit):
+            self.purchase()
+        self.assertFalse(self.calls)
+
     def test_wrong_host_or_inactive_tailnet_stops_before_purchase(self):
-        self.plan_desktop()
+        self.plan_server()
         self.capture.side_effect = lambda cmd, *args: "{}" if cmd == "tailscale" else self.ready(cmd, *args)
         with self.assertRaises(SystemExit):
             self.purchase()
-        self.capture.side_effect = lambda cmd, *args: "other" if cmd.endswith("plutil") else self.ready(cmd, *args)
+        self.capture.side_effect = self.ready
+        brain.sys.platform = "linux"
         with self.assertRaises(SystemExit):
             self.purchase()
         self.assertEqual(self.calls, [])
 
-    def test_service_dialog_cannot_approve_new_price(self):
-        self.plan_desktop()
+    def test_service_prompt_cannot_approve_new_price(self):
+        self.plan_server()
 
         def changed(name):
             self.amount = "32"
@@ -196,7 +222,7 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
         self.assertEqual(self.calls, [])
 
     def test_failed_install_preserves_latest_receipt_and_can_be_retired(self):
-        self.plan_desktop()
+        self.plan_server()
 
         def stop(run, ledger, *args, **kwargs):
             ledger.update(stage="receipt-pending", offer_sha256="1" * 64)
@@ -213,7 +239,7 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
         self.assertEqual(len(self.calls), 1)
 
     def test_ledger_change_or_live_firewall_drift_during_setup_invalidates_success(self):
-        self.plan_desktop()
+        self.plan_server()
 
         def drift(run, ledger, inputs, refresh, lock_fd, *, guard):
             self.guest(run, ledger, inputs, refresh, lock_fd, guard=guard)
@@ -225,7 +251,7 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
         self.assertEqual(len(self.calls), 1)
 
     def test_omitted_proof_or_foreign_marker_cannot_pass(self):
-        self.plan_desktop()
+        self.plan_server()
         change = self.plan["resource_changes"].pop()
         with self.assertRaises(SystemExit):
             self.purchase()
@@ -237,7 +263,7 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
             self.cli("destroy")
 
     def test_state_loss_after_verified_install_recovers_ids_for_retirement(self):
-        self.plan_desktop()
+        self.plan_server()
         self.purchase()
         self.ids, self.proof = {}, None
         self.assertEqual(json.loads(self.cli("status"))["server_id"], 10)
@@ -245,7 +271,7 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
         self.retire()
 
     def test_resumed_destroy_cannot_hide_a_record_still_in_state(self):
-        self.plan_desktop()
+        self.plan_server()
         self.purchase()
         self.cli("destroy")
         self.plan["resource_changes"].pop()
@@ -254,7 +280,7 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
         self.assertEqual(self.ids, self.state)
 
     def test_no_child_cannot_leave_a_pending_charge(self):
-        self.plan_desktop()
+        self.plan_server()
         with patch.object(brain.netboot_session, "apply", side_effect=brain.netboot_session.NotStarted()), \
                 self.assertRaises(SystemExit):
             self.purchase()
@@ -265,7 +291,7 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
         self.purchase()
 
     def test_exit_after_launch_with_no_proof_stays_pending(self):
-        self.plan_desktop()
+        self.plan_server()
         with patch.object(brain.netboot_session, "apply", side_effect=RuntimeError()), self.assertRaises(RuntimeError):
             self.purchase()
         self.assertEqual(json.loads(self.cli("status"))["write_pending"], "apply")
@@ -273,7 +299,7 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
             self.cli("plan")
 
     def test_eof_or_preloaded_input_rejected_before_spending(self):
-        self.plan_desktop()
+        self.plan_server()
         self.writer.write(b"ERASE x\n")
         with self.assertRaises(SystemExit):
             self.purchase()
@@ -284,7 +310,7 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
         self.assertEqual(self.calls, [])
 
     def test_no_console_libraries_no_purchase(self):
-        self.plan_desktop()
+        self.plan_server()
         for dependency in ("websockets.sync.client", "zxingcpp", "PIL"):
             with self.subTest(dependency=dependency), patch.dict(sys.modules, {dependency: None}), \
                     self.assertRaises(SystemExit):
@@ -292,13 +318,13 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
         self.assertEqual(self.calls, [])
 
     def test_cloud_token_cannot_be_used_as_a_service_key(self):
-        self.plan_desktop()
+        self.plan_server()
         with self.assertRaisesRegex(SystemExit, "TOGETHER_API_KEY"):
             self.purchase(keys=self.credential | {"TOGETHER_API_KEY": os.environ["HCLOUD_TOKEN"]})
         self.assertEqual(self.calls, [])
 
     def test_account_switch_during_private_entry_is_rejected_before_spend(self):
-        self.plan_desktop()
+        self.plan_server()
         original = self.ready
 
         def switched(name):
@@ -309,8 +335,8 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
             self.purchase("--ask-keys", keys={})
         self.assertEqual(self.calls, [])
 
-    def test_dialog_cannot_overwrite_a_changed_journal(self):
-        self.plan_desktop()
+    def test_prompt_cannot_overwrite_a_changed_journal(self):
+        self.plan_server()
 
         def changed(name):
             current = brain.recovery.load_ledger(self.run)
@@ -323,7 +349,7 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
         self.assertEqual(self.calls, [])
 
     def test_guest_cannot_start_on_mismatched_creation_events(self):
-        self.plan_desktop()
+        self.plan_server()
         original = self.events
         with patch.object(self, "events", side_effect=lambda ids: original(ids | {"hcloud_server.brain": 99})), \
                 self.assertRaisesRegex(SystemExit, "Creation events"):
@@ -331,7 +357,7 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
         self.completion.assert_not_called()
 
     def test_corrupt_ledger_cannot_be_overwritten_by_a_late_callback(self):
-        self.plan_desktop()
+        self.plan_server()
 
         def interfere(run, ledger, inputs, refresh, lock_fd, *, guard):
             brain.recovery.write_ledger(run, ledger | {"stage": "receipt-pending"})
@@ -342,10 +368,10 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
             self.purchase()
         self.assertEqual(brain.recovery.load_ledger(self.run)["stage"], "receipt-pending")
 
-    def test_plain_plan_cannot_gain_desktop_authority(self):
+    def test_plain_plan_cannot_gain_server_authority(self):
         self.cli("plan", *self.first)
         with self.assertRaises(SystemExit):
-            self.cli("plan", "--through-desktop")
+            self.cli("plan", "--through-server")
         with self.assertRaises(SystemExit):
             self.purchase()
         self.assertFalse(self.applied)

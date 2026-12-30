@@ -4,7 +4,6 @@ from collections.abc import Callable
 import hashlib
 import ipaddress
 import json
-import os
 from pathlib import Path
 import re
 import shlex
@@ -15,9 +14,9 @@ from typing import Any
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/setup-hetzner-brain/scripts"
 sys.path[:0] = [str(SCRIPTS), str(Path(__file__).resolve().parent)]
+import goose_server  # noqa: E402
 import hetzner  # noqa: E402
 import installer_console  # noqa: E402
-import mac_desktop  # noqa: E402
 import mac_prompt  # noqa: E402
 import netboot_credentials as credentials  # noqa: E402
 import netboot_enrollment as enrollment  # noqa: E402
@@ -26,8 +25,8 @@ import netboot_recovery as recovery  # noqa: E402
 Json = dict[str, Any]
 require = recovery.require
 STEPS = ("inspect-console", "inspect-disk", "recover", "power-on", "unlock-console", "unlock", "admin-password",
-         "enroll", "verify-guest", "together", "desktop")
-VERIFIED = ("installed", "setup-verified", "desktop-verified")
+         "enroll", "verify-guest", "together", "verify-server", "pairing")
+VERIFIED = ("installed", "setup-verified")
 RECHECK_PENDING = "recheck-pending"
 BOOTABLE = ("receipt-pending", "disk-approved", "unlock-required", RECHECK_PENDING, *VERIFIED)
 SSH_PIN = r"SHA256:[A-Za-z0-9+/]{43}"
@@ -125,26 +124,41 @@ def unlock_console(run: Path, ledger: Json, guard: Callable[[], None] | None = N
     print("Unlock submitted once. Confirm the running guest with verify-guest.")
 
 
-def reveal(run: Path, server: int, field: str) -> None:
-    require(sys.stdin.isatty() and sys.stdout.isatty() and os.tcgetpgrp(sys.stdin.fileno()) == os.getpgrp(),
-            "Use the owner's foreground private Terminal.")
-    ledger = recovery.load_ledger(run)
-    require(ledger.get("method") == "terraform-netboot" and ledger.get("server_id") == server
-            and ledger.get("stage") in BOOTABLE and ledger.get("write_pending") is None,
-            "Select the original active Terraform run.")
-    require(field in ("unlock", "admin-password"), "Unknown recovery field.")
-    unlocking = field == "unlock"
-    description = ("the encrypted-root passphrase prompt" if unlocking else "a brainadmin login or sudo prompt")
-    print(f"Open the authenticated console for server {server} in {ledger['project']}.")
-    print(f"Check that it displays {description}. Cancel on a shell, installer or unrecognized screen.")
-    require(input(f"Type SHOW {server} to read just the {field} value: ") == f"SHOW {server}", "Cancelled.")
-    payload = read_copies(run, ledger)
-    print("\x1b[?1049h", end="", flush=True)
+def display_input(prompt: str) -> str:
     try:
-        print(payload["luks_password" if unlocking else "admin_password"])
-        input("Type it only at the recognized private prompt. Press Return here to finish. ")
-    finally:
-        print("\x1b[2J\x1b[?1049l", end="", flush=True)
+        return input(prompt)
+    except (EOFError, KeyboardInterrupt):
+        raise SystemExit("Private display interrupted.") from None
+
+
+def reveal(run: Path, ledger: Json, field: str, *, pairing: str | None = None) -> None:
+    """Show one requested secret in the foreground terminal, without saving it."""
+    mac_prompt.require_owner_tty()
+    server = ledger["server_id"]
+    require(ledger.get("method") == "terraform-netboot" and ledger.get("stage") in BOOTABLE
+            and ledger.get("write_pending") is None, "Select the original active Terraform run.")
+    if field == "pairing":
+        require(ledger["stage"] == "setup-verified" and pairing
+                and hashlib.sha256(pairing.encode()).hexdigest() == ledger["pairing_sha256"],
+                "Verify the server before pairing.")
+        value = (f"Server URL  https://{ledger['tailnet_ip']}:3284\n"
+                 f"TLS fingerprint  {ledger['tls_pin']}\nWorking directory  /data/goose\nSecret key  {pairing}")
+    else:
+        require(field in ("unlock", "admin-password"), "Unknown recovery field.")
+        unlocking = field == "unlock"
+        description = "the encrypted-root passphrase prompt" if unlocking else "a brainadmin login or sudo prompt"
+        print(f"Open the authenticated console for server {server} in {ledger['project']}.")
+        print(f"Check that it displays {description}. Cancel on a shell, installer or unrecognized screen.")
+        value = read_copies(run, ledger)["luks_password" if unlocking else "admin_password"]
+    answer = display_input(f"Type SHOW {server} to read private {field} details: ")
+    require(answer == f"SHOW {server}", "Cancelled.")
+    with mac_prompt.private_screen():
+        require(recovery.load_ledger(run) == ledger, "The run changed before private display.")
+        if field != "pairing" and ledger.get("unlock_console") == "armed":
+            ledger.pop("unlock_console")
+            recovery.write_ledger(run, ledger)
+        print(value)
+        display_input("Keep this private. Press Return here to finish. ")
 
 
 def endpoint(ip: str | None, pin: str | None, ledger: Json) -> tuple[str, str]:
@@ -165,7 +179,7 @@ def pinned_ssh(ip: str, pin: str, public: Path, command: str) -> list[str]:
 
 def ssh(ip: str, pin: str, public: Path, command: str, password: str) -> str:
     result = subprocess.run(pinned_ssh(ip, pin, public, command), input=password + "\n", capture_output=True,
-                            text=True, env=mac_desktop.child_env(), timeout=120)
+                            text=True, env=goose_server.child_env(), timeout=120)
     require(result.returncode == 0, "Pinned SSH, administrator login or guest check failed. Inspect the private console.")
     return result.stdout
 
@@ -191,10 +205,16 @@ def prove(ledger: Json, facts: Json, ip: str) -> None:
 
 
 def begin_recheck(run: Path, ledger: Json, step: str) -> None:
-    if (step in ("verify-guest", "together", "desktop") and not ledger.get("write_pending")
-            and ledger["stage"] in (*VERIFIED, "unlock-required")):
-        if ledger["stage"] == "desktop-verified" and "desktop_pairing_sha256" not in ledger:
-            ledger.setdefault("desktop_paired", True)
+    if step not in ("verify-guest", "together", "verify-server", "pairing") or ledger.get("write_pending"):
+        return
+    if step == "pairing":
+        mac_prompt.require_owner_tty()
+    if ledger["stage"] == "setup-verified" or "tls_pin" in ledger or "pairing_sha256" in ledger:
+        digest = ledger.get("pairing_sha256")
+        require(isinstance(digest, str) and re.fullmatch("[a-f0-9]{64}", digest)
+                and all(ledger.get(k) for k in ("tailnet_ip", "ssh_pin", "tls_pin")),
+                "Restore the original server endpoint and pairing record before retrying.")
+    if ledger["stage"] in (*VERIFIED, "unlock-required"):
         # Retain the pinned endpoint and original disk receipt. The next boot ID
         # becomes current only after fresh, successful guest and storage proof.
         if ledger.get("boot_id"):
@@ -288,7 +308,7 @@ def finish_setup(ip: str, pin: str, public: Path, password: str, facts: Json, ap
 
     def attempt(value: str) -> int:
         frame = (password + "\nTOGETHER_API_KEY=" + value + "\n").encode()
-        return subprocess.run(pinned_ssh(ip, pin, public, command), input=frame, env=mac_desktop.child_env(),
+        return subprocess.run(pinned_ssh(ip, pin, public, command), input=frame, env=goose_server.child_env(),
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=900).returncode
 
     status = attempt(key)
@@ -334,6 +354,8 @@ def postboot(run: Path, ledger: Json, args: argparse.Namespace, *, expected_boot
     if step == "power-on":
         read_copies(run, ledger)
         if ledger.get("power") == "off":
+            if refresh:
+                refresh()
             hetzner.hcloud("server", "poweron", server, action=True)
             if awaiting_unlock(ledger) and "unlock_console" not in ledger:
                 ledger["unlock_console"] = "armed"
@@ -348,28 +370,13 @@ def postboot(run: Path, ledger: Json, args: argparse.Namespace, *, expected_boot
         unlock_console(run, ledger, refresh)
         return
     if step in ("unlock", "admin-password"):
-        read_copies(run, ledger)
-        if ledger.get("unlock_console") == "armed":
-            ledger.pop("unlock_console")
-            recovery.write_ledger(run, ledger)
-        if sys.platform == "linux":
-            reveal(run, server, step)
-        else:
-            require(sys.platform == "darwin", "Use the owner's Mac or Linux Terminal.")
-            mac_prompt.launch([sys.executable, "-IB", str(Path(__file__).resolve()), str(run), str(server), step])
+        reveal(run, ledger, step)
         return
     if step == "enroll":
         require(sys.platform == "darwin", "Authorize the console's ai-brain enrollment link privately on Linux.")
         read_copies(run, ledger)
         enrollment.enroll(run, ledger, args.ts_authkey, args.browser, args.ask_key, refresh)
         return
-    verified_pairing = ledger.get("desktop_pairing_sha256")
-    if step == "desktop" and ("desktop_paired" in ledger or "desktop_pairing_sha256" in ledger):
-        require(ledger.get("desktop_paired") is True and all(ledger.get(k) for k in ("tailnet_ip", "ssh_pin", "tls_pin")),
-                "Restore the verified Desktop pairing and its original endpoint.")
-        if "desktop_pairing_sha256" in ledger:
-            require(isinstance(verified_pairing, str) and re.fullmatch("[a-f0-9]{64}", verified_pairing),
-                    "Invalid recorded Desktop pairing. Check the original run.")
     discover = (step == "verify-guest" and args.ip is None and args.ssh_pin is None
                 and ("pending_ssh_qr" in ledger or "tailnet_ip" not in ledger and "ssh_pin" not in ledger))
     if discover:
@@ -395,31 +402,17 @@ def postboot(run: Path, ledger: Json, args: argparse.Namespace, *, expected_boot
         if refresh:
             refresh()
         finish_setup(ip, pin, public, password, facts, args.together_api_key, args.ask_key)
-    if step == "desktop":
-        require(facts["complete"] is True, "Verify the completed guest setup before pairing Desktop.")
+    else:
+        require(facts["complete"] is True, "Verify the completed guest setup before checking the server.")
     tls = verify_setup(ip, pin, public, password, facts["boot_id"])
     require(ledger.get("tls_pin", tls) == tls, "The installed TLS fingerprint changed. Preserve the pairing.")
-    ledger.update(stage="setup-verified", tls_pin=tls)
+    if refresh:
+        refresh()
+    key = goose_server.verify(ip, tls, pin, public, password=password)
+    digest = hashlib.sha256(key.encode()).hexdigest()
+    require(ledger.get("pairing_sha256", digest) == digest, "The verified pairing key changed. Check the original run.")
+    ledger.update(stage="setup-verified", tls_pin=tls, pairing_sha256=digest)
     recovery.write_ledger(run, ledger)
-    if step == "desktop":
-        if refresh:
-            refresh()
-        profile = mac_desktop.PROFILE
-        require(profile.is_file() and not profile.is_symlink(), "Initialize Desktop and inspect its settings.")
-        if not any(mac_desktop.profile(profile.read_bytes()).get("externalGoosed", {}).values()):
-            require(not ledger.get("desktop_paired"), "Restore the original verified Desktop pairing before retrying.")
-            digest = mac_desktop.connect(ip, tls, pin, public, password=password)
-        else:
-            digest = mac_desktop.connect(ip, tls, verified_pairing=verified_pairing)
-        ledger.setdefault("desktop_pairing_sha256", digest)
-        ledger.update(stage="desktop-verified", desktop_paired=True)
-        recovery.write_ledger(run, ledger)
+    if step == "pairing":
+        reveal(run, ledger, step, pairing=key)
     print(f"Run {ledger['run_id']}, server {server}, {ledger['stage']}. No model request made.")
-
-
-if __name__ == "__main__":
-    try:
-        require(len(sys.argv) == 4, "Use the private unlock or admin-password step.")
-        reveal(Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3])
-    except (EOFError, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
-        sys.exit("Private recovery display interrupted.")

@@ -35,7 +35,7 @@ if __name__ == "__main__":
 import autoinstall  # noqa: E402
 import hetzner  # noqa: E402
 import installer_console  # noqa: E402
-import mac_desktop  # noqa: E402
+import goose_server  # noqa: E402
 import mac_prompt  # noqa: E402
 import netboot_credentials  # noqa: E402
 import netboot_install  # noqa: E402
@@ -47,7 +47,7 @@ import netboot_runtime as runtime  # noqa: E402
 Json = dict[str, Any]
 Inventory = dict[str, list[Json]]
 ADDRESSES = {kind: f"hcloud_{kind}.brain" for kind in ("firewall", "ssh_key", "server")}
-DESKTOP = "terraform_data.desktop[0]"
+SETUP = "terraform_data.setup[0]"
 MODULE_FILES = ("main.tf", "outputs.tf", ".terraform.lock.hcl")
 require = recovery.require
 
@@ -180,8 +180,6 @@ def reconcile(ledger: Json, live: Inventory, state: dict[str, int]) -> dict[str,
     if ledger["power"] == "off" and ledger.get("unlock_console") == "armed":
         ledger.pop("unlock_console")
     if not retiring and ledger["power"] == "off" and ledger["stage"] in (*postboot.VERIFIED, postboot.RECHECK_PENDING):
-        if ledger["stage"] == "desktop-verified" and "desktop_pairing_sha256" not in ledger:
-            ledger.setdefault("desktop_paired", True)
         if previous := ledger.get("boot_id") or ledger.get("last_verified_boot"):
             ledger["retired_boot_id"] = previous
         ledger.update(stage="unlock-required", boot_id=None)
@@ -245,8 +243,8 @@ def record_create_events(run: Path, ledger: Json, output: bytes, returncode: int
             continue
         hook = event["hook"]
         addr = hook["resource"]["addr"]
-        if addr == DESKTOP and ledger.get("setup_desktop") is True:
-            require(hook["action"] == "create", "Unexpected Desktop event.")
+        if addr == SETUP and ledger.get("setup_server") is True:
+            require(hook["action"] == "create", "Unexpected setup event.")
             continue
         require(addr in kind_by_address and hook["action"] == "create", "Unexpected Terraform apply event.")
         if event["type"] == "apply_start":
@@ -298,12 +296,12 @@ def split_marker(resources: list[Json], ledger: Json) -> tuple[list[Json], Json 
     cloud: list[Json] = []
     local: list[Json] = []
     for item in resources:
-        (local if item["address"] == DESKTOP else cloud).append(item)
+        (local if item["address"] == SETUP else cloud).append(item)
     if not local:
         return cloud, None
     item = local[0]
-    require(ledger.get("setup_desktop") is True and len(local) == 1 and item["mode"] == "managed"
-            and item["type"] == "terraform_data" and item["name"] == "desktop" and item["index"] == 0
+    require(ledger.get("setup_server") is True and len(local) == 1 and item["mode"] == "managed"
+            and item["type"] == "terraform_data" and item["name"] == "setup" and item["index"] == 0
             and item["provider_name"] == "terraform.io/builtin/terraform"
             and not item.get("previous_address") and not item.get("deposed"), "Unexpected local Terraform resource.")
     return cloud, item
@@ -314,10 +312,10 @@ def marker_id(values: Json, ledger: Json, ids: dict[str, int]) -> str:
     observed = values["input"]
     expected = {addr: ids.get(addr, ledger.get(kind + "_id")) for kind, addr in ADDRESSES.items()}
     require(re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", number)
-            and ledger.get("desktop_resource_id", number) == number
+            and ledger.get("setup_resource_id", number) == number
             and observed == {"run_id": ledger["run_id"], "ids": expected}
             and all(type(v) is int and v > 0 for v in observed["ids"].values()),
-            "The Desktop resource does not match this run and its cloud IDs.")
+            "The local setup record does not match this run and its cloud IDs.")
     return number
 
 
@@ -336,37 +334,37 @@ def state_ids(run: Path, ledger: Json) -> dict[str, int]:
         ids[addr] = number
     if marker:
         require(ids or ledger.get("write_pending") != "destroy", "A local resource remains. Inspect the state.")
-        ledger["desktop_resource_id"] = marker_id(marker["values"], ledger, ids)
+        ledger["setup_resource_id"] = marker_id(marker["values"], ledger, ids)
     else:
         # Status can reimport proven cloud IDs after state loss. A local marker cannot be imported.
-        ledger.pop("desktop_resource_id", None)
+        ledger.pop("setup_resource_id", None)
     return ids
 
 
 def review_graph(changes: list[Json], ledger: Json, ids: dict[str, int], destroy: bool) -> list[str]:
     cloud, marker = split_marker(changes, ledger)
     lines = review_changes(cloud, ids, destroy)
-    if not ledger.get("setup_desktop") or (destroy and marker is None and "desktop_resource_id" not in ledger):
+    if not ledger.get("setup_server") or (destroy and marker is None and "setup_resource_id" not in ledger):
         return lines
     if marker is None:
-        raise SystemExit("Missing Desktop resource. Inspect this run before proceeding.")
+        raise SystemExit("Missing local setup record. Inspect this run before proceeding.")
     change = marker["change"]
-    require(not change.get("importing"), "Unexpected Desktop import.")
+    require(not change.get("importing"), "Unexpected setup import.")
     if not ids and not destroy:
         require(change["actions"] == ["create"] and change["before"] is None
                 and change["after"]["input"] == {"run_id": ledger["run_id"], "ids": {}}
                 and change["after_unknown"]["input"]["ids"] == dict.fromkeys(ADDRESSES.values(), True),
-                "The saved plan must wait for Desktop on these new cloud resources.")
-        lines.append("Continue through encrypted installation and authenticated Desktop. "
-                     "Disk erasure and first unlock need separate decisions. No model message.")
+                "The saved plan must wait for Goose server verification on these new cloud resources.")
+        lines.append("Continue through encrypted installation and a verified private Goose server. "
+                     "Press Return at the disk prompt to approve erasure. --unlock-once permits one boot. No model message.")
     else:
         require(change["actions"] == (["delete"] if destroy else ["no-op"])
-                and "desktop_resource_id" in ledger,
+                and "setup_resource_id" in ledger,
                 "Do not repeat installation. Inspect status, resume the original run or review a destroy plan.")
         marker_id(change["before"], ledger, ids)
         if not destroy:
             marker_id(change["after"], ledger, ids)
-        lines.append("Remove local Desktop record only." if destroy else "Desktop record unchanged. No new connection test.")
+        lines.append("Remove local setup record only." if destroy else "Setup record unchanged. No new connection test.")
     return lines
 
 
@@ -426,13 +424,13 @@ def prepare(run: Path, args: argparse.Namespace) -> Json:
     live = inventory()
     ledger = dict(module_sha256={name: digest((MODULE / name).read_bytes()) for name in MODULE_FILES},
                   method="terraform-netboot", runtime_rev=revision, project=args.project, project_binding=scope, run_id=run_id,
-                  stage="prepared", write_pending=None, initial_inventory=snapshot(live), setup_desktop=args.through_desktop,
+                  stage="prepared", write_pending=None, initial_inventory=snapshot(live), setup_server=args.through_server,
                   recipient=args.recipient, identity_file=str(identity), server_type="cpx42", location="hel1",
                   owner_ssh_public_key=public, seed_sha256=digest(seed))
     reconcile(ledger, live, {})
     variables = {key: ledger[key] for key in ("run_id", "server_type", "location", "owner_ssh_public_key")}
     variables["user_data"] = seed.decode()
-    variables["setup_desktop"] = ledger["setup_desktop"]
+    variables["setup_server"] = ledger["setup_server"]
     payload = json.dumps(variables).encode()
     ledger["inputs_sha256"] = digest(payload)
     (run / "inputs.json").write_bytes(payload)
@@ -497,8 +495,9 @@ def inspect_run(run: Path, ledger: Json, allow_import: bool) -> dict[str, int]:
 def review(run: Path, ledger: Json, ids: dict[str, int], destroy: bool) -> Json:
     plan = run / "review.tfplan"
     data = json.loads(tf(run, "show", "-json", str(plan)))
-    require(data.get("complete") is True and not data.get("errored") and not data.get("deferred_changes"),
-            "Incomplete saved plan. Inspect the run.")
+    require(data.get("complete") is True and not data.get("errored") and not data.get("deferred_changes")
+            and not data.get("action_invocations"),
+            "Incomplete plan or unexpected provider action. Inspect the run.")
     variables = {name: item["value"] for name, item in data["variables"].items()}
     require(variables == json.loads(recovery.private_read(run / "inputs.json", 100000)),
             "The saved plan uses different run inputs.")
@@ -506,7 +505,7 @@ def review(run: Path, ledger: Json, ids: dict[str, int], destroy: bool) -> Json:
     # the IDs that still exist now, including when rechecking a previously saved plan.
     if destroy:
         ids = ledger["live_ids"]
-    require(variables["setup_desktop"] is ledger.get("setup_desktop"), "The approved setup mode changed.")
+    require(variables["setup_server"] is ledger.get("setup_server"), "The approved setup mode changed.")
     lines = review_graph(data.get("resource_changes", []), ledger, ids, destroy)
     amount = price(ledger) if not destroy and ADDRESSES["server"] not in ids else ""
     header = (f"{'Destroy' if destroy else 'Apply'} project {ledger['project']} "
@@ -525,8 +524,9 @@ def review(run: Path, ledger: Json, ids: dict[str, int], destroy: bool) -> Json:
 
 
 def console_ready() -> None:
+    mac_prompt.require_owner_tty()
     require(sys.stdin is not None and not select.select([sys.stdin.fileno()], [], [], 0)[0],
-            "Keep a live input channel open for the disk and unlock decisions. Do not prefill it.")
+            "Leave the owner terminal input empty until the exact disk appears.")
     try:
         from websockets.sync.client import connect
         from websockets.typing import Subprotocol
@@ -538,16 +538,17 @@ def console_ready() -> None:
 
 
 def mac_node() -> str:
-    tailnet = json.loads(mac_desktop.capture("tailscale", "status", "--json"))
+    tailnet = json.loads(goose_server.capture("tailscale", "status", "--json"))
     node = tailnet.get("Self") or {}
     require(tailnet.get("BackendState") == "Running" and node.get("Online") is True and not node.get("Expired")
             and isinstance(node.get("ID"), str) and node["ID"], "Connect the Mac to the intended Tailscale account first.")
     return str(node["ID"])
 
 
-def desktop_inputs(run: Path, ledger: Json, args: argparse.Namespace) -> tuple[netboot_install.Inputs, str]:
+def server_inputs(run: Path, ledger: Json, args: argparse.Namespace) -> tuple[netboot_install.Inputs, str]:
     require(sys.platform == "darwin" and ledger["stage"] == "planned" and not ledger.get("server_id")
-            and args.backup, "Use the original Mac, a fresh Desktop plan and a separate --backup path.")
+            and args.backup and args.unlock_once == 1,
+            "Use a fresh server plan on the original Mac with --backup and --unlock-once.")
     console_ready()
     backup = args.backup
     parent = backup.parent.resolve(strict=True)
@@ -555,19 +556,12 @@ def desktop_inputs(run: Path, ledger: Json, args: argparse.Namespace) -> tuple[n
             and parent.is_dir() and os.access(parent, os.W_OK | os.X_OK)
             and not any((p / ".git").exists() for p in (parent, *parent.parents)),
             "Choose a new writable backup file outside the run and Git.")
-    profile = mac_desktop.PROFILE
-    require(profile.is_file() and not profile.is_symlink(), "Initialize Goose Desktop first.")
-    mac_desktop.require_quit()
-    mac_desktop.blank(profile.read_bytes())
-    require(mac_desktop.capture("/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw",
-                                mac_desktop.APP + "/Contents/Info.plist") == "1.50.1",
-            "Use the qualified Goose Desktop 1.50.1.")
     node = mac_node()
     with tempfile.TemporaryDirectory(dir=run) as folder:
         public = Path(folder) / "owner.pub"
         public.write_text(ledger["owner_ssh_public_key"] + "\n")
         try:
-            mac_desktop.capture("ssh-add", "-T", str(public))
+            goose_server.capture("ssh-add", "-T", str(public))
         except (OSError, subprocess.SubprocessError):
             raise SystemExit("Load the matching Ed25519 signer in the Mac SSH agent first.") from None
     inputs = netboot_install.Inputs(
@@ -578,7 +572,7 @@ def desktop_inputs(run: Path, ledger: Json, args: argparse.Namespace) -> tuple[n
     return inputs, node
 
 
-def apply_desktop(run: Path, ledger: Json, flags: list[str], prepared: tuple[netboot_install.Inputs, str],
+def apply_server(run: Path, ledger: Json, flags: list[str], prepared: tuple[netboot_install.Inputs, str],
                   lock_fd: int) -> None:
     """Reconcile live resources without starting any Terraform commands under its writer lock."""
     inputs, node = prepared
@@ -613,8 +607,9 @@ def apply_desktop(run: Path, ledger: Json, flags: list[str], prepared: tuple[net
         refresh()
         netboot_install.complete(run, ledger, inputs, refresh, lock_fd, guard=guard)
         refresh()
-        require(ledger["stage"] == "desktop-verified" and ledger.get("boot_id") and ledger.get("desktop_pairing_sha256"),
-                "The live Desktop proof is incomplete. Inspect status.")
+        require(ledger["stage"] == "setup-verified" and ledger.get("boot_id") and ledger.get("tls_pin")
+                and ledger.get("pairing_sha256"),
+                "The live server proof is incomplete. Inspect status.")
 
     try:
         netboot_session.apply(["terraform", f"-chdir={run / 'terraform'}", *flags], terraform_env(run),
@@ -624,7 +619,7 @@ def apply_desktop(run: Path, ledger: Json, flags: list[str], prepared: tuple[net
         ledger["prewrite_rejection"] = True
         recovery.write_ledger(run, ledger)
         raise SystemExit("Terraform could not start. Check status and review a new plan.") from None
-    require(ledger["stage"] == "desktop-verified", "Desktop verification did not complete. Inspect status.")
+    require(ledger["stage"] == "setup-verified", "Server verification did not complete. Inspect status.")
 
 
 def operate(action: str, args: argparse.Namespace, run: Path, ledger: Json) -> None:
@@ -645,7 +640,7 @@ def operate(action: str, args: argparse.Namespace, run: Path, ledger: Json) -> N
         print(json.dumps({key: ledger.get(key) for key in ("project", "run_id", "stage", "write_pending",
               "server_id", "firewall_id", "ssh_key_id", "ipv4_id", "ipv6_id", "ipv4", "ipv6_network",
               "method", "power", "unlock_console", "runtime_rev", "boot_id", "tailnet_ip", "ssh_pin", "tls_pin",
-              "setup_desktop", "desktop_resource_id")}, indent=2))
+              "setup_server", "setup_resource_id")}, indent=2))
         return
     require(ledger["stage"] != "destroyed", "This run was retired. Select a fresh run.")
     destroy = action == "destroy"
@@ -655,7 +650,14 @@ def operate(action: str, args: argparse.Namespace, run: Path, ledger: Json) -> N
             "A cloud write is unresolved. Use status to verify IDs before another operation.")
     if action == "resume":
         require(set(ids) == set(ADDRESSES.values()), "Reconcile the original server and all resource IDs first.")
-        postboot.postboot(run, ledger, args)
+        def confirm_shutdown() -> None:
+            recovery.verify_lock(run / "run.lock", args.lock_fd)
+            check_project(ledger)
+            require(recovery.load_ledger(run) == ledger, "Run changed before power-on. Inspect status.")
+            current = inspect_run(run, ledger, allow_import=False)
+            require(current == ids and ledger["power"] == "off", "Server changed before power-on. Inspect status.")
+
+        postboot.postboot(run, ledger, args, refresh=confirm_shutdown if args.step == "power-on" else None)
         return
     if not destroy and ADDRESSES["server"] not in ids:
         recovery.preflight(Path(ledger["identity_file"]), ledger["recipient"])
@@ -685,8 +687,8 @@ def operate(action: str, args: argparse.Namespace, run: Path, ledger: Json) -> N
         print(f"No changes to run {ledger['run_id']}.")
         return
     inputs = None
-    if not destroy and ledger.get("setup_desktop"):
-        inputs = desktop_inputs(run, ledger, args)
+    if not destroy and ledger.get("setup_server"):
+        inputs = server_inputs(run, ledger, args)
         recovery.verify_lock(run / "run.lock", args.lock_fd)
         require(recovery.load_ledger(run) == ledger, "Run changed during preparation. Inspect status.")
         check_project(ledger)
@@ -695,7 +697,8 @@ def operate(action: str, args: argparse.Namespace, run: Path, ledger: Json) -> N
                 "The plan or price changed during preparation. Review a new plan.")
         require(recovery.load_ledger(run) == ledger, "Run changed during review. Inspect status.")
     elif not destroy:
-        require(args.backup is None and not args.ask_keys, "Select --through-desktop on the first plan.")
+        require(args.backup is None and not args.ask_keys and not args.unlock_once,
+                "Select --through-server on the first plan.")
     ledger.update(write_pending=action)
     ledger["approved_" + action] = saved
     ledger.pop("review")
@@ -706,13 +709,17 @@ def operate(action: str, args: argparse.Namespace, run: Path, ledger: Json) -> N
     if inputs is None:
         tf(run, *flags, journal=None if destroy else ledger)
     else:
-        apply_desktop(run, ledger, flags, inputs, args.lock_fd)
+        print("Applying the approved plan. Keep this terminal open for the disk confirmation.", flush=True)
+        apply_server(run, ledger, flags, inputs, args.lock_fd)
     inspect_run(run, ledger, allow_import=False)
     if inputs is not None:
-        require(ledger.get("desktop_resource_id") and ledger["stage"] == "desktop-verified",
-                "Failed to confirm the completed Desktop state. Inspect status.")
+        require(ledger.get("setup_resource_id") and ledger["stage"] == "setup-verified" and ledger.get("tailnet_ip"),
+                "Failed to confirm the completed server state. Inspect status.")
     require(not ledger.get("write_pending"), "Write outcome uncertain. Run status to reconcile.")
     print(f"Run {ledger['run_id']} stage {ledger['stage']}. Server ID {ledger.get('server_id')}.")
+    if inputs is not None:
+        print(f"Verified private server https://{ledger['tailnet_ip']}:3284")
+        print('For manual pairing, run brain resume "$RUN" --step pairing in your private terminal.')
 
 
 def main() -> None:
@@ -728,22 +735,24 @@ def main() -> None:
             cmd.add_argument("--approve-disk", action="append",
                              help="full offer SHA-256 from inspect-disk, only after explicit disk consent")
             credential = cmd.add_mutually_exclusive_group()
-            credential.add_argument("--browser", action="store_true", help="choose browser sign-in for --step enroll")
+            credential.add_argument("--browser", action="store_true", help="show the private sign-in link for manual use at --step enroll")
             credential.add_argument("--ask-key", action="store_true",
-                                    help="offer a masked Mac dialog for a missing key on enroll or together")
+                                    help="prompt privately in the foreground terminal for a missing service key")
             cmd.add_argument("--ip", help="Tailscale IPv4 shown on the authenticated server console")
             cmd.add_argument("--ssh-pin", help="Ed25519 SHA256 fingerprint shown on the same console")
         if action == "apply":
             cmd.add_argument("--backup", type=Path, action="append",
                              help="new absolute path outside this run for the second encrypted recovery copy")
             cmd.add_argument("--ask-keys", action="store_true",
-                             help="offer private Mac prompts for missing Tailscale and Together keys")
+                             help="prompt in this terminal for missing Tailscale and Together keys")
+            cmd.add_argument("--unlock-once", action="count", default=0,
+                             help="allow the confirmed server to power on and unlock once after installation")
         if action in ("apply", "destroy"):
             cmd.add_argument("--approve", required=action == "apply",
                              help="code of the reviewed purchase or destruction plan; obtain owner consent first")
         if action == "plan":
-            cmd.add_argument("--through-desktop", action="store_true",
-                             help="keep one apply open through verified Goose Desktop on the owner Mac")
+            cmd.add_argument("--through-server", action="store_true",
+                             help="keep one apply open through private Goose server verification")
             cmd.add_argument("--project", help="human display name of the project selected by HCLOUD_TOKEN")
             cmd.add_argument("--run-id", help="optional unique run ID for the first plan")
             cmd.add_argument("--ssh-public-key", type=Path, help="owner-supplied Ed25519 .pub file for first plan")
@@ -753,8 +762,9 @@ def main() -> None:
     if args.action == "apply":
         if args.backup is not None:
             require(len(args.backup) == 1 and args.backup[0].is_absolute(),
-                    "Choose one absolute --backup for the Desktop apply.")
+                    "Choose one absolute --backup for the server apply.")
             args.backup = args.backup[0]
+        require(args.unlock_once == int(args.backup is not None), "Use --backup with exactly one --unlock-once.")
         require(not args.ask_keys or args.backup is not None, "Use --ask-keys only with --backup.")
     if args.action == "resume":
         require(len(args.step) == 1, "Choose a single resume step.")
@@ -766,7 +776,7 @@ def main() -> None:
             args.backup, args.approve_disk = args.backup[0], args.approve_disk[0]
         require(not args.browser or args.step == "enroll", "Choose --browser only for --step enroll.")
         require(not args.ask_key or args.step in ("enroll", "together"), "Choose --ask-key only for enroll or together.")
-        require(args.step in ("verify-guest", "together", "desktop") or (args.ip is None and args.ssh_pin is None),
+        require(args.step in ("verify-guest", "together", "verify-server", "pairing") or (args.ip is None and args.ssh_pin is None),
                 "Supply SSH pins at verify-guest.")
     netboot_credentials.take(args)
     selected = os.environ.get("BRAIN_RECOVERY_SERVER_ID")
@@ -789,7 +799,7 @@ def main() -> None:
             ledger = recovery.load_ledger(run)
             if args.action == "plan":
                 require(not any((args.project, args.run_id, args.ssh_public_key, args.identity, args.recipient,
-                                 args.through_desktop)),
+                                 args.through_server)),
                         "The run is already prepared. Resume with plan RUN_DIR.")
         else:
             require(args.action == "plan" and set(p.name for p in run.iterdir()) == {"run.lock"},

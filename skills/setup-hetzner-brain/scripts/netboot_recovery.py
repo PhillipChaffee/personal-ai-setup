@@ -10,21 +10,25 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import socket
 import socketserver
 import stat
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 from typing import Any
 
 import hetzner
 import installer_console
+import mac_prompt
 
 
 Ledger = dict[str, Any]
+WAIT_SECONDS = 20 * 60
 OFFER = b"BRAIN-NETBOOT/1 "
 ACK = b"BRAIN-ACCEPTED/1 "
 AGE = b"age-encryption.org/v1\n"
@@ -200,6 +204,34 @@ def offer_parts(frame: bytes) -> tuple[bytes, bytes]:
     return binding, cipher
 
 
+def poll_delay(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    require(remaining > 0, "Installation wait expired. Inspect the original run before resuming.")
+    return min(15.0, remaining)
+
+
+def confirm_disk(offer: Ledger, refresh: Callable[[], None]) -> bool:
+    """Only an empty line from the foreground owner after the disk is displayed permits erasure."""
+    mac_prompt.require_owner_tty()
+    fd = sys.stdin.fileno()
+    # Preserve a partial cancellation. Only discard queued input when refusing the operation.
+    print(json.dumps(offer, indent=2), flush=True)
+    if select.select([fd], [], [], 0)[0]:
+        termios.tcflush(fd, termios.TCIFLUSH)
+        raise SystemExit("Pending input. Inspect the disk again before confirming.")
+    print("Press Return to ERASE this disk and install Ubuntu. Type anything else and Return to cancel.", flush=True)
+    deadline = time.monotonic() + WAIT_SECONDS
+    while not select.select([fd], [], [], poll_delay(deadline))[0]:
+        poll_delay(deadline)
+        refresh()
+    poll_delay(deadline)
+    mac_prompt.require_owner_tty()
+    if os.read(fd, 2) != b"\n" or select.select([fd], [], [], 0)[0]:
+        termios.tcflush(fd, termios.TCIFLUSH)
+        raise SystemExit("Disk erasure declined or interrupted. No receipt submitted.")
+    return True
+
+
 def inspect_disk(run: Path, ledger: Ledger, frame: bytes) -> Ledger:
     binding, cipher = offer_parts(frame)
     digest = hashlib.sha256(frame).hexdigest()
@@ -214,8 +246,9 @@ def inspect_disk(run: Path, ledger: Ledger, frame: bytes) -> Ledger:
 
 
 def recover(ledger: Ledger, run: Path, server: int, backup: Path, read: Callable[[], bytes],
-            submit: Callable[[str], None], consent: Callable[[str, int], bool] | str,
-            recheck: Callable[[], None], *, lock_fd: int | None = None) -> tuple[str, int]:
+            submit: Callable[[str], None], consent: Callable[[str, int], bool],
+            recheck: Callable[[], None], *, expected_offer: str | None = None,
+            lock_fd: int | None = None) -> tuple[str, int]:
     check_scope(ledger, server)
     require(backup.is_absolute() and not backup.resolve().is_relative_to(run.resolve()),
             "Choose a separate backup file outside the run directory.")
@@ -234,8 +267,8 @@ def recover(ledger: Ledger, run: Path, server: int, backup: Path, read: Callable
         binding, cipher = offer_parts(frame)
         primary = run / ("recovery-" + hashlib.sha256(cipher).hexdigest() + ".age")
     offer_hash = hashlib.sha256(frame).hexdigest()
-    if not callable(consent):
-        require(consent == offer_hash, "The offer differs from the approved disk. Inspect it again before recovery.")
+    if expected_offer is not None:
+        require(expected_offer == offer_hash, "The offer differs from the approved disk. Inspect it again before recovery.")
     recovery_hash = hashlib.sha256(cipher).hexdigest()
     ack = ACK + offer_hash.encode()
     if pending:
@@ -248,7 +281,7 @@ def recover(ledger: Ledger, run: Path, server: int, backup: Path, read: Callable
     if not pending:
         save_copy(backup, cipher)
     copies = verify_copies(primary, backup, identity, cipher, payload)
-    if observed == frame and callable(consent):
+    if observed == frame:
         require(consent(serial, size), "Disk erasure declined. No receipt submitted.")
     with exclusive(run / "run.lock", lock_fd=lock_fd) as held:
         current = load_ledger(run)
@@ -289,9 +322,18 @@ def disk_handoff(run: Path, ledger: Ledger, backup: Path | None, approval: str |
                 return
             if approval is None:
                 raise SystemExit("Disk approval missing.")
+
+            def recheck() -> None:
+                check_live(ledger, server)
+
+            def consent(serial: str, size: int) -> bool:
+                offer = dict(project=ledger["project"], run_id=ledger["run_id"], server_id=server,
+                             disk_serial=serial, disk_bytes=size, offer_sha256=approval)
+                return confirm_disk(offer, recheck)
+
             recover(ledger, run, server, backup, lambda: installer_console.read_qr(console),
-                    lambda value: installer_console.submit_recovery(console, value), approval,
-                    lambda: check_live(ledger, server))
+                    lambda value: installer_console.submit_recovery(console, value), consent, recheck,
+                    expected_offer=approval)
     print("Installer accepted the receipt for the confirmed disk.")
 
 
@@ -368,7 +410,7 @@ def request(path: Path, operation: bytes) -> dict[str, str]:
 
 
 def launch_recovery(run: Path, server: int, launch: Callable[[list[str]], None]) -> None:
-    """Keep the cloud token in the caller. The owner window gets a scoped console grant."""
+    """Keep the cloud token in the caller. The foreground prompt gets a scoped console grant."""
     run = run.absolute()
     ledger = load_ledger(run)
     check_live(ledger, server)
@@ -406,9 +448,8 @@ def launch_recovery(run: Path, server: int, launch: Callable[[list[str]], None])
 
 
 def owner_prompt(run: Path, server: int, socket_path: Path) -> None:
-    require(sys.platform == "darwin" and sys.stdin.isatty() and sys.stdout.isatty()
-            and os.tcgetpgrp(sys.stdin.fileno()) == os.getpgrp(),
-            "Use the owner's foreground Mac Terminal.")
+    require(sys.platform == "darwin", "Use the owner's Mac.")
+    mac_prompt.require_owner_tty()
     ledger = load_ledger(run)
     check_scope(ledger, server)
     if ledger["stage"] == "receipt-pending":
@@ -417,13 +458,11 @@ def owner_prompt(run: Path, server: int, socket_path: Path) -> None:
         backup = Path(input("Full path for the separate encrypted backup (outside this run): ").strip()).expanduser()
 
     def consent(serial: str, size: int) -> bool:
-        print(f"Project {ledger['project']}, run {ledger['run_id']}, server {server}.")
-        print(f"{ledger['server_type']} in {ledger['location']}. Zero attached volumes. Disk {serial}, {size} bytes.")
-        for line in ledger.get("approved_apply", {}).get("summary", []):
-            if "vCPU" in line:
-                print(line)
         print(f"Verified both encrypted copies. Separate backup: {backup}")
-        return input(f"To erase this disk type ERASE {serial}: ") == f"ERASE {serial}"
+        offer = dict(project=ledger["project"], run_id=ledger["run_id"], server_id=server,
+                     server_type=ledger["server_type"], location=ledger["location"],
+                     disk_serial=serial, disk_bytes=size, attached_volumes=0)
+        return confirm_disk(offer, recheck)
 
     def recheck() -> None:
         request(socket_path, b"verify")

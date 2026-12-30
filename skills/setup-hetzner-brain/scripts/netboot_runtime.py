@@ -103,6 +103,31 @@ def resolve(revision: str, source: Path | None, cache: Path, local_only: bool) -
     return checkout
 
 
+def legacy_allowed(command: str, flags: list[str], credentials: bool, enrollment: bool) -> bool:
+    """Limit original releases to commands that cannot activate a GUI or read app settings."""
+    if command in ("status", "destroy") or flags in (["-h"], ["--help"]):
+        return True
+    if command == "plan":
+        return "--through-desktop" not in flags
+    if command == "apply":
+        return ((len(flags) == 2 and flags[0] == "--approve")
+                or (len(flags) == 1 and flags[0].startswith("--approve=")))
+    selector = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    for flag in ("--step", "--backup", "--approve-disk", "--ip", "--ssh-pin"):
+        selector.add_argument(flag, action="append")
+    choice, other = selector.parse_known_args(flags)
+    if other or len(choice.step or []) != 1:
+        return False
+    step = choice.step[0]
+    if step == "recover":
+        return credentials and len(choice.backup or []) == len(choice.approve_disk or []) == 1
+    if step == "enroll":
+        return credentials and enrollment
+    if step == "together":
+        return credentials
+    return step in ("inspect-console", "inspect-disk", "power-on", "unlock-console", "verify-guest")
+
+
 def selected_credentials(command: str, flags: list[str]) -> dict[str, str]:
     together = os.environ.pop("TOGETHER_API_KEY", None)
     enrollment = os.environ.pop("TS_AUTHKEY", None)
@@ -111,8 +136,9 @@ def selected_credentials(command: str, flags: list[str]) -> dict[str, str]:
         selector.add_argument("--backup", type=Path, action="append")
         selector.add_argument("--approve", action="append")
         selector.add_argument("--ask-keys", action="store_true")
+        selector.add_argument("--unlock-once", action="count")
         choice, other = selector.parse_known_args(flags)
-        if (not other and len(choice.approve or []) == len(choice.backup or []) == 1
+        if (not other and choice.unlock_once == 1 and len(choice.approve or []) == len(choice.backup or []) == 1
                 and choice.backup[0].is_absolute()):
             return {k: v for k, v in (("TS_AUTHKEY", enrollment), ("TOGETHER_API_KEY", together)) if v is not None}
     if command == "resume":
@@ -156,13 +182,17 @@ def main(direct: Path | None = None) -> None:
         env = {"PATH": os.environ["PATH"]}
         os.execve(sys.executable, [sys.executable, "-IB", str(target), *args.flags], env)
     script = checkout / "scripts/netboot.py"
+    credentials = script.with_name("netboot_credentials.py").is_file()
+    server = (checkout / SLUG / "scripts/goose_server.py").is_file()
+    enrollment = script.with_name("netboot_enrollment.py").is_file()
+    require(server or legacy_allowed(args.command, args.flags, credentials, enrollment),
+            "This step could use a GUI on the original pinned release. Preserve the run and check status.")
     # The checkout was verified before the lifecycle program receives its cloud environment.
     code = ("import sys; from pathlib import Path; "
             "sys.path.insert(0, str(Path(sys.argv.pop(1)).parent)); import netboot; netboot.cli()")
     env = os.environ.copy()
     # Older verified runtimes do not remove step credentials before starting children.
-    if script.with_name("netboot_credentials.py").is_file() and (
-            args.command == "resume" or script.with_name("netboot_install.py").is_file()):
+    if credentials and (args.command == "resume" or (server and script.with_name("netboot_install.py").is_file())):
         env.update(credential)
     env.pop("BRAIN_RECOVERY_SERVER_ID", None)
     if args.recovery_server is not None:

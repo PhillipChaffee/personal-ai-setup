@@ -348,6 +348,15 @@ class Recovery(unittest.TestCase):
             self.handoff()
         self.assertEqual(self.writes, [])
 
+    def test_receipt_requires_live_approval_before_clear_and_before_return(self):
+        from unittest.mock import Mock
+        receipt = "a" * 40
+        for answers, expected in (([SystemExit], []), ([None, SystemExit], [ord("x"), *map(ord, receipt)])):
+            screen = Mock()
+            with self.subTest(expected=expected), self.assertRaises(SystemExit):
+                self.console.submit_recovery(screen, receipt, Mock(side_effect=answers))
+            self.assertEqual([call.args[0] for call in screen.press.call_args_list], expected)
+
     def test_retry_clears_partial_input_on_the_exact_live_terminal(self):
         import pty
         master, slave = pty.openpty()

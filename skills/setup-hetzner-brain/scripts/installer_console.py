@@ -1,16 +1,14 @@
 """Load a verified profile only at a recognized fresh Subiquity language screen."""
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-import getpass
 import hashlib
-import os
 import re
 import struct
-import subprocess
 import sys
 import time
 from typing import Protocol
-import warnings
+
+import mac_prompt
 
 
 def command(sha: str) -> str:
@@ -148,15 +146,13 @@ def require_identity(console: Console) -> None:
 
 def identity(console: Console) -> None:
     """Only the owner runs this in an unrecorded, interactive Mac Terminal."""
-    require(sys.stdin.isatty())
+    mac_prompt.require_owner_tty()
     require_identity(console)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", getpass.GetPassWarning)
-        password = getpass.getpass("New Ubuntu password for brainadmin (hidden): ")
-        if not re.fullmatch(r"[!-~]{12,64}", password):
-            sys.exit("Use 12–64 printable US ASCII characters without spaces for console entry.")
-        if getpass.getpass("Repeat password (hidden): ") != password:
-            sys.exit("Passwords differed. Nothing sent.")
+    password = mac_prompt.hidden_input("New Ubuntu password for brainadmin (hidden): ")
+    if not re.fullmatch(r"[!-~]{12,64}", password):
+        sys.exit("Use 12–64 printable US ASCII characters without spaces for console entry.")
+    if mac_prompt.hidden_input("Repeat password (hidden): ") != password:
+        sys.exit("Passwords differed. Nothing sent.")
     require_identity(console)
     for _ in range(2):
         for char in password:
@@ -164,27 +160,26 @@ def identity(console: Console) -> None:
         console.press(65289)  # Tab
         time.sleep(.3)
     console.press(65293)
-    print("Ubuntu password submitted. Keep it for sudo. You can close this window.")
+    print("Ubuntu password submitted. Keep it for sudo.")
     print("After installation and Tailscale approval, use the separate Together prompt.")
 
 
-def open_login(urls: list[str]) -> None:
+def show_login(urls: list[str]) -> None:
     if len(urls) != 1 or not re.fullmatch(r"https://login\.tailscale\.com/a/[a-zA-Z0-9_-]{8,128}", urls[0]):
         sys.exit("Expected one Tailscale sign-in code. Check the private console.")
-    # Pass a validated URL over stdin. Never put the one-time link in argv.
-    subprocess.run(["/usr/bin/osascript", "-"], input=f'open location "{urls[0]}"\n',
-                   env={k: v for k, v in os.environ.items() if k not in ("HCLOUD_TOKEN", "HCLOUD_CONTEXT")},
-                   text=True, capture_output=True, check=True, timeout=15)
+    with mac_prompt.private_screen():
+        print("Open this link privately to approve only the expected ai-brain:", urls[0])
+        input("Press Return here to clear the link and finish. ")
 
 
 def private(info: Mapping[str, str], mode: str) -> None:
+    mac_prompt.require_owner_tty()
     with connection(info) as console:
         if mode == "identity":
             identity(console)
             return
         require(mode == "enroll")
-        open_login([read_qr(console).decode("ascii")])
-        print("Approve only the expected ai-brain in your Mac browser.")
+        show_login([read_qr(console).decode("ascii")])
 
 
 # Ubuntu 24.04 Fixed16 and VGA16, "Please unlock disk brain-crypt:" at column zero
@@ -238,10 +233,14 @@ def read_qr(console: Console) -> bytes:
     return decode_qr(console.size, console.frame(800))
 
 
-def submit_recovery(console: Console, receipt: str) -> None:
+def submit_recovery(console: Console, receipt: str, guard: Callable[[], None] | None = None) -> None:
     """Clear the canonical input line on the verified installer VT before entry."""
     require(bool(re.fullmatch("[a-f0-9]{40}", receipt)))
+    if guard:
+        guard()
     console.press(ord("x"))  # Configured as VKILL on this VT only.
     for char in receipt:
         console.press(ord(char))
+    if guard:
+        guard()
     console.press(65293)

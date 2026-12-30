@@ -234,6 +234,8 @@ def main() -> None:
         eject(args)
         return
     if args.mode in ("identity", "enroll"):
+        import mac_prompt
+        mac_prompt.require_owner_tty()
         check(inspect(args.id) == (args.label, getattr(args, "iso", None)),
               "Unexpected server label or installation stage.")
         check(sys.platform == "darwin", "Use the owner's Mac for private prompts.")
