@@ -190,7 +190,7 @@ For a separately installed skill, keep the signed runtime commit reachable from 
 
 ### Unattended setup and retirement on December 30, 2026
 
-Two consecutive Helsinki CPX42 trials cost an estimated USD 0.2248 including IPv4 (USD 0.1124 per started hour, one each). Neither trial queried invoices or sent paid chat. The owner’s three Desktop messages were on December 29.
+Two consecutive Helsinki CPX42 trials cost an estimated USD 0.2248 including IPv4 (USD 0.1124 per started hour, one each). Neither trial queried invoices or sent paid chat. The owner sent three Desktop messages in an earlier trial.
 
 **00:25–00:52 UTC.** Terraform received the authorized CLI token privately. Two masked Mac dialogs collected Tailscale and Together keys in memory before purchase. Enrollment and setup required no browser sign-in, Terminal, password entry or manual guest interaction. The driver independently checked the disk and supplied its exact digest to `--approve-disk`. Both recovery copies decrypted and matched before acknowledgment, installation and shutdown.
 
@@ -202,4 +202,4 @@ Transport checks rejected incorrect certificates and pairing keys. UI warnings w
 
 **00:53:59–01:10 UTC.** Unmodified `1cf8072`, pinned by `a9dafc3`, installed Ubuntu, recognized the same prompt and reached the authenticated join request after one unlock. Testing stopped before credentials, enrollment or pairing.
 
-Both teardowns restored nine empty inventory categories and zero Terraform resources. Both primary IPs, trial keys and recovery copies were gone. The first teardown restored the empty Desktop backend. Despite a server-only logout request, the first peer remained listed offline and expired immediately after teardown. Deletion was unverified.
+Both teardowns restored nine empty inventory categories and zero Terraform resources. Both primary IPs, trial keys and recovery copies were gone. The first teardown restored the empty Desktop backend. After a server-only logout request, Tailscale listed the first device as offline and expired. The owner reported removing it. At 01:17 UTC the Mac was still connected and found no peer matching the recorded device ID, IP address or hostname.
