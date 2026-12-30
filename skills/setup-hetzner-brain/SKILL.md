@@ -1,6 +1,6 @@
 ---
 name: setup-hetzner-brain
-description: Use when someone wants a private Goose brain on Hetzner Cloud from a Mac or Linux host, needs to resume a Terraform network boot or encrypted optical install, sees a pending recovery receipt or Tailscale sign-in error (403), or cannot reconnect Goose Desktop over Tailscale.
+description: Use when someone wants a private Goose brain on Hetzner Cloud from a Mac or Linux host, asks for one Terraform apply through Desktop, needs to resume a Terraform network boot or encrypted optical install, sees a pending recovery receipt or Tailscale sign-in error (403), or cannot reconnect Goose Desktop over Tailscale.
 ---
 
 # Set up a Hetzner brain
@@ -19,6 +19,8 @@ For an interrupted run, find the original private run directory and provisioning
 | Existing optical or manual install | Resume with the recorded `brain-install` label and IDs below or follow the [original manual path](references/console.md). |
 | Fresh CPX42 in Helsinki (`hel1`) with the owner's Mac and the [Fresh purchase prerequisites](references/netboot.md) | **Default to [Terraform network boot](references/netboot.md).** Follow that guide from the one-time checks through Desktop verification. Skip all optical steps below. |
 | Inspection before first power-on, another supported x86 shape or location, or a Linux runner | Use the powered-off optical route below or the [manual console route](references/console.md). |
+
+For a fresh Mac installation requested in **one Terraform apply**, follow [One apply through Desktop](references/netboot.md#one-apply-through-desktop) from the first plan. Use the pinned launcher with live input. Keep the same apply open through the disk and unlock decisions. Completion requires a successful exit with `desktop-verified`. For a stopped apply, use status and recover the same run.
 
 **Explain firewall timing before purchase.** Terraform includes the deny-inbound firewall in the create request. Debian starts immediately. The skill verifies the applied firewall after boot and before disk confirmation. Get the owner's approval for the quoted purchase and separate approval to erase the identified disk. Paid model tests need their own bounded approval.
 
@@ -94,6 +96,7 @@ Report server ID, private URL, verified fingerprints, encryption and swap, ISO r
 
 | Stop when | Action |
 | --- | --- |
+| A local Desktop check fails | Wait for apply to exit. Use the original run and [recover its last proven step](references/netboot.md#start-with-the-original-run). Preserve the server and receipts. |
 | A purchase times out | Reconcile the ledger and project before another write. |
 | Terraform enrollment returns 403 or opens the wrong account | Check the tailnet in [First enrollment and HTTP 403](references/netboot.md). |
 | The installer ignores metadata | Use the guarded loader. Keep public SSH closed. |

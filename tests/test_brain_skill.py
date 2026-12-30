@@ -356,6 +356,12 @@ class Delivery(SkillTest):
             self.assertIn(step, choices[1].split(","))
         for option in ("--ask-key", "--backup", "--approve-disk"):
             self.assertIn(option, output.split())
+        for command, options in (("plan", ["--through-desktop"]), ("apply", ["--backup", "--ask-keys", "--approve"])):
+            code, help_text = self.run_cli(sys.executable, "-IB", launcher, "--checkout", checkout,
+                                           command, self.dir / "run", "--help")
+            self.assertEqual(code, 0, help_text)
+            for option in options:
+                self.assertIn(option, help_text.split())
 
     def test_portable_bundle_contains_only_reviewed_files(self):
         bundle = SKILL / "assets/brain-v1.tar.gz"

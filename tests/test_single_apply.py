@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import secrets
+import sys
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_netboot_lifecycle as lifecycle
@@ -36,7 +38,8 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
         read_fd, write_fd = os.pipe()
         self.reader = self.mocks.enter_context(os.fdopen(read_fd, "rb", buffering=0))
         self.writer = self.mocks.enter_context(os.fdopen(write_fd, "wb", buffering=0))
-        self.mocks.enter_context(patch.object(brain.sys, "stdin", self.reader))
+        self.mocks.enter_context(patch.object(brain, "sys", SimpleNamespace(
+            platform="darwin", stdin=self.reader, executable=sys.executable)))
 
     def terraform(self, run, cmd, *flags, **kwargs):
         self.assertFalse(self.guarded, "A second CLI command entered the active Terraform transaction")
@@ -64,7 +67,6 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
         for filename in ("inputs.json", "ledger.json", "review.tfplan"):
             self.check_public((self.run / filename).read_text())
         self.mocks.enter_context(patch.object(brain.mac_desktop, "PROFILE", self.profile))
-        self.mocks.enter_context(patch.object(brain.sys, "platform", "darwin"))
         self.mocks.enter_context(patch.object(brain.mac_desktop, "require_quit"))
         self.capture = self.mocks.enter_context(patch.object(brain.mac_desktop, "capture", side_effect=self.ready))
         self.mocks.enter_context(patch.object(brain.netboot_session, "apply", side_effect=self.session))
@@ -284,7 +286,7 @@ class ThroughDesktop(lifecycle.ProvisioningFixture):
     def test_no_console_libraries_no_purchase(self):
         self.plan_desktop()
         for dependency in ("websockets.sync.client", "zxingcpp", "PIL"):
-            with self.subTest(dependency=dependency), patch.dict(brain.sys.modules, {dependency: None}), \
+            with self.subTest(dependency=dependency), patch.dict(sys.modules, {dependency: None}), \
                     self.assertRaises(SystemExit):
                 self.purchase()
         self.assertEqual(self.calls, [])

@@ -4,7 +4,7 @@ Run these steps on the owner's authorized Mac for a fresh Helsinki CPX42 (`hel1`
 
 | Situation | Start here |
 | --- | --- |
-| New server | [Prepare once and review the plan](#fresh-purchase), then [run the installation](#disk-receipt-and-lost-acknowledgments). |
+| New server | [Prepare once](#fresh-purchase) and [select the route on the first plan](#review-and-apply). For one apply, keep the launcher open through Desktop. |
 | Interrupted purchase, setup or reboot | [Check the original run](#start-with-the-original-run) before any write. |
 | Inspection before first power-on, another supported x86 shape or location, Linux or manual provisioning | Choose the [optical route](../SKILL.md#before-spending-on-an-optical-install) before purchase. |
 
@@ -32,7 +32,8 @@ Run `brain status "$RUN"`. Match project, run ID, numeric server, firewall, SSH 
 | Token lost or revoked | Preserve all records. Have an authorized project administrator reconcile the IDs independently before recovery or retirement. Charges can continue. |
 | Missing or invalid `runtime_rev` | Restore the original ledger backup for this project, run and server. Otherwise stop for review. Never guess or edit the revision. |
 | Interactive release `5fb8729` or `c8df6c8` | Use the [original private prompts](#older-runs-and-manual-recovery). Keep `TS_AUTHKEY` and `TOGETHER_API_KEY` out of old helpers. |
-| `8e56538`, `295d725`, `1cf8072` or current `b2a5626` | All support `inspect-disk`, `unlock-console`, `--ask-key`, `--browser` and manual provider setup. Use `inspect-console` on all except `8e56538`, which requires private prompt checks. |
+| `8e56538`, `295d725`, `1cf8072` or `b2a5626` | All support `inspect-disk`, `unlock-console`, `--ask-key`, `--browser` and manual provider setup. Use `inspect-console` on all except `8e56538`, which requires private prompt checks. |
+| Current `5fff56b` | Includes the staged commands above. For a fresh [one-apply purchase](#one-apply-through-desktop) the plan records `setup_desktop`. Recover with the same runtime. |
 | Current install interrupted | Check [receipt evidence](#if-the-receipt-is-uncertain). Resume from the last proven step. Never repeat an uncertain submission. |
 | Previously verified guest | Follow [reboot and reconnect](#together-desktop-and-reboot) with its existing enrollment, pins and pairing. |
 
@@ -46,7 +47,7 @@ Run `brain status "$RUN"`. Match project, run ID, numeric server, firewall, SSH 
 | `TS_AUTHKEY` | For initial enrollment create a one-use [auth key](https://console.tailscale.com/admin/settings/keys) on the Mac's intended tailnet. Keep **Reusable off**. Select **Pre-approved** if device approval requires it and you have permission. Set **Ephemeral on** for disposable trials only. Leave it off for a lasting brain. |
 | `TOGETHER_API_KEY` | [Create a project key](https://api.together.ai/settings/projects/~current/api-keys) in the funded Together project. Use a [project API key](https://docs.together.ai/docs/administration/api-keys) (`tgp_v1_`). A one-hour project key is an option for short trials only. Never use an organization-management key (`tgo_v1_`), Tailscale key or Desktop pairing secret. |
 
-Use supplied keys directly. If the manager cannot supply a service key, have the owner prepare it before spending. With consent, leave its variable unset and use `--step enroll --ask-key` or `--step together --ask-key` at the matching step. One masked Mac dialog asks only for the missing key. Empty or malformed input, cancellation or timeout stops setup.
+Use supplied keys directly. If the manager cannot supply a service key, have the owner prepare it before spending. With consent, leave the missing variable unset and choose `--ask-keys` for one apply. For staged recovery choose `--step enroll --ask-key` or `--step together --ask-key` at the matching step. Each masked Mac dialog asks only for one missing key. Empty or malformed input, cancellation or timeout stops setup.
 
 ### Mac checklist
 
@@ -60,14 +61,40 @@ Use supplied keys directly. If the manager cannot supply a service key, have the
 
 ### Review and apply
 
+For the one-apply route, use the current pin and set `--through-desktop` on the **first** plan. Keep the run on this route through retirement. This candidate needs live qualification before becoming the default. For the established staged route, omit `--through-desktop` and use the [staged purchase](#staged-purchase) after review.
+
 ```bash
-brain plan "$RUN" --project "$PROJECT" --ssh-public-key "$OWNER_PUB" \
+brain plan "$RUN" --through-desktop --project "$PROJECT" --ssh-public-key "$OWNER_PUB" \
   --identity "$AGE_IDENTITY" --recipient "$AGE_RECIPIENT"
 ```
 
 Present the saved plan, project, run, hardware, disk, location, gross monthly price including IPv4 and separate usage charges. Powered-off servers still cost money. Terraform requests the deny-inbound firewall at creation. Debian 13 starts immediately and boots verified Ubuntu 24.04.5 amd64 media. The skill verifies the applied firewall after boot and before disk approval.
 
 After explicit approval of the unchanged quote, set `PURCHASE_CODE` to the full value from the `Approval code` line of the reviewed purchase plan. For both purchase and destruction, never infer a code from a display label, truncate it or reuse it. Honor approvals already given for the exact action. **Purchase and disk erasure need separate consent.**
+
+#### One apply through Desktop
+
+The reviewed plan must list the three cloud creates and the wait for authenticated Desktop. Run this command **once** with an open input pipe or foreground terminal on the Mac. With permission, append `--ask-keys` for missing service keys only. Ask before spending. The optional masked dialogs run before Terraform starts.
+
+```bash
+brain apply "$RUN" --approve "$PURCHASE_CODE" --backup "$BACKUP"
+```
+
+The launcher runs one real `terraform apply` of the saved plan. Terraform writes the cloud IDs to state and holds its lock while the Mac verifies the live server and finishes setup. Keep that process and its input open. Running Terraform directly skips the owner checks and can buy a server without a working handoff. Wait for the running launcher to request each decision. Send only the following nonsecret lines to that **same process**. Never prefill input, send service keys on stdin or start a second command against this run while it holds the lock.
+
+| Live request | What to do |
+| --- | --- |
+| Disk offer | Match the quoted project and run, server ID, single disk serial, byte count and full offer hash. Get separate erase permission for this disk. When authorized, send `ERASE <64-character offer_sha256>` with the actual digest. Both encrypted copies must verify before the receipt goes to the installer. |
+| Power off after installation | Check the same server ID and permission to power on and unlock this boot once. When authorized, send `UNLOCK <numeric server ID>`. The Mac checks the private console, unlocks once and finishes enrollment, SSH, Together and Desktop verification. |
+| Missing permission or unexpected identity | Withhold input. Ask only for missing consent. Cancel on a mismatch. After exit, reconcile the billed resources. |
+
+Use existing authority within its exact scope. The skill sends these decisions for the owner. Never ask the owner to type a password into this session. Only a **successful exit with `desktop-verified`** proves a fresh connection. Stop here on success. A no-op plan or saved local record cannot establish a live connection. Paid chats require separate permission.
+
+**If apply stops**, keep the run, both copies and all receipts. After it exits use `brain status "$RUN"` and [recover the recorded stage](#start-with-the-original-run). A failed local step can leave the server running. Never repeat the purchase, disk receipt, unlock or enrollment to clear a Terraform error. A changed or already attempted enrollment prompt requires [independent review](#first-enrollment-and-http-403). Resume the original steps below or use a separately approved [retirement](#retire-a-disposable-trial).
+
+#### Staged purchase
+
+Only for a plan created without `--through-desktop`, run the following commands. This apply ends at cloud creation. Continue with [disk recovery](#disk-receipt-and-lost-acknowledgments).
 
 ```bash
 brain apply "$RUN" --approve "$PURCHASE_CODE"
