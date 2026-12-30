@@ -16,7 +16,9 @@ Your model provider receives the messages and code included in each request.
 
 ## Get started
 
-For agent-assisted setup from a Mac, use the [Hetzner brain skill](skills/setup-hetzner-brain/SKILL.md). It stops for private prompts and disk confirmation. The manual alternative follows.
+Ask the [Hetzner brain skill](skills/setup-hetzner-brain/SKILL.md) to set up a new Helsinki CPX42 from your Mac. [Prepare the keys once](skills/setup-hetzner-brain/references/netboot.md#fresh-purchase). Approve the purchase and the exact disk erasure separately. With permission for private unlock, the skill can finish setup and pair Desktop without asking you to type passwords.
+
+For manual setup, follow these steps.
 
 1. Install Tailscale and [Goose Desktop 1.50.1](https://github.com/aaif-goose/goose/releases/tag/v1.50.1) on your Mac.
 2. [Set up the brain](docs/setup.md) on a fresh x86-64 Hetzner server. Install Ubuntu with LUKS encryption, join Tailscale and run the setup script. Enter your Together AI key when prompted.
@@ -24,7 +26,7 @@ For agent-assisted setup from a Mac, use the [Hetzner brain skill](skills/setup-
 
 You pay for the server and model usage.
 
-**After a server reboot**, [unlock the disk](docs/security.md) once in Hetzner’s web console. Services start automatically.
+**After a server reboot**, [resume the original installation](docs/security.md#after-a-reboot) to unlock the disk once and verify Desktop.
 
 ## Your own cloud coding agents (optional)
 

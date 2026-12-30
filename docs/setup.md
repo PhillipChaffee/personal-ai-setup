@@ -4,7 +4,7 @@ On your Mac, install [Tailscale](https://tailscale.com/download/mac) and [Goose 
 
 **Already started?** Resume the original installation method. For [Terraform recovery](../skills/setup-hetzner-brain/references/netboot.md#start-with-the-original-run), keep the original private run directory, ledger, pinned runtime, Terraform state and both encrypted recovery copies. For an [optical install](../skills/setup-hetzner-brain/references/autoinstall.md#resume-after-an-interruption), use the recorded server. On an installed brain, skip installation and follow [reboot recovery](security.md#after-a-reboot) or [optional coding](coding-agents.md).
 
-For a fresh server, start with the [setup skill](../skills/setup-hetzner-brain/SKILL.md). **Terraform network boot is the default for a fresh Helsinki CPX42** with the [owner's Mac prerequisites](../skills/setup-hetzner-brain/references/netboot.md#fresh-purchase). Follow the [network-boot guide](../skills/setup-hetzner-brain/references/netboot.md) from the first plan through Desktop verification. See the [live qualification](hetzner-trials.md#terraform-network-boot).
+For a fresh server, start with the [setup skill](../skills/setup-hetzner-brain/SKILL.md). **Terraform network boot is the default for a fresh Helsinki CPX42** on a supported Mac. The [Mac checklist and key guide](../skills/setup-hetzner-brain/references/netboot.md#fresh-purchase) show where to get missing keys. With the keys ready and private unlock authorized, the skill runs the steps through Desktop verification without asking you for passwords. See the [earlier installation trials](hetzner-trials.md#terraform-network-boot).
 
 Before approving the purchase, check the quote and firewall timing. Terraform includes the deny-inbound firewall when creating the server. Debian starts immediately. The skill checks the applied firewall after boot and before you separately approve erasing the identified disk. Choose the [powered-off optical install](../skills/setup-hetzner-brain/SKILL.md#before-spending-on-an-optical-install) for inspection before first power-on, other supported x86 shapes or locations, or a Linux runner.
 
@@ -104,7 +104,7 @@ Record the private URL and TLS fingerprint. For Mac verification, use Python 3.1
 
 In the private Ubuntu terminal, run `sudo cut -d= -f2- /etc/personal-ai/pairing.env`. Keep the key out of chat. Paste the key only into **Secret Key**. Check [all four external backend fields](../skills/setup-hetzner-brain/references/console.md#desktop-reconnect) and close the terminal. [Verify the connection](../skills/setup-hetzner-brain/references/console.md#before-sending-and-after-reconnecting) before sending. Model requests incur charges.
 
-Ask Goose to remember a made-up project name in this conversation. Quit Desktop, reopen the same conversation and ask for the name. On the brain, confirm the chat appears in the five most recent server sessions.
+Only with separate billing approval and an enforceable limit, ask Goose to remember a made-up project name in this conversation. Quit Desktop, reopen the same conversation and ask for the name. On the brain, confirm the chat appears in the five most recent server sessions.
 
 ```bash
 sudo -Hu goosehub env GOOSE_PATH_ROOT=/data/goose GOOSE_DISABLE_KEYRING=1 \

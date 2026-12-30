@@ -5,9 +5,9 @@ description: Use when someone wants a private Goose brain on Hetzner Cloud from 
 
 # Set up a Hetzner brain
 
-Use the owner's authorized Mac or trusted Linux host. Keep the brain private behind a deny-inbound cloud firewall. Preserve disk confirmation, LUKS, verified SSH and private credential entry. Keep coding agents and policy changes out of base setup.
+Run the setup for the owner from this skill directory. On a prepared Mac, [Terraform network boot](references/netboot.md) can finish through Goose Desktop without Terminal windows, browser sign-in or typing passwords. Check for missing keys before spending. Honor existing approvals within their exact scope.
 
-Work from this skill directory. Guide one private action at a time. Never ask for credentials, sign-in URLs, console screenshots or raw logs in chat. Disable tracing and console recording.
+Use the owner's authorized Mac. The optical fallback also supports a trusted Linux host. Keep LUKS, verified SSH and the deny-inbound firewall. Leave coding agents and shared policies alone. Disable tracing and recording. Keep credentials, sign-in links, console images and raw logs out of chat.
 
 ## Choose the installation method
 
@@ -15,16 +15,16 @@ For an interrupted run, find the original private run directory and provisioning
 
 | Situation | Where to start |
 | --- | --- |
-| Existing Terraform run or pending recovery receipt | Follow [Start with the original run](references/netboot.md). Use its recorded runtime and `status`. Preserve state and both encrypted copies. A closed approval window leaves the receipt unresolved. |
+| Existing Terraform run or pending recovery receipt | Follow [Start with the original run](references/netboot.md). Use its recorded runtime and `status`. Preserve state and both encrypted copies. Older runs keep their private prompts. |
 | Existing optical or manual install | Resume with the recorded `brain-install` label and IDs below or follow the [original manual path](references/console.md). |
-| Fresh CPX42 in Helsinki (`hel1`) with the owner's Mac and the [Fresh purchase prerequisites](references/netboot.md) | **Default to [Terraform network boot](references/netboot.md).** Start with `plan`. Stay in that guide through Desktop verification. |
+| Fresh CPX42 in Helsinki (`hel1`) with the owner's Mac and the [Fresh purchase prerequisites](references/netboot.md) | **Default to [Terraform network boot](references/netboot.md).** Follow that guide from the one-time checks through Desktop verification. Skip all optical steps below. |
 | Inspection before first power-on, another supported x86 shape or location, or a Linux runner | Use the powered-off optical route below or the [manual console route](references/console.md). |
 
 **Explain firewall timing before purchase.** Terraform includes the deny-inbound firewall in the create request. Debian starts immediately. The skill verifies the applied firewall after boot and before disk confirmation. Get the owner's approval for the quoted purchase and separate approval to erase the identified disk. Paid model tests need their own bounded approval.
 
 ## Before spending on an optical install
 
-Follow [CLI access](references/cli.md) to select one project and a public key, check Tailscale and prepare Python. Confirm the owner has web console access, a recovery plan and a funded Together account. Check that existing tailnet grants limit TCP 22 and 3284 to authorized devices. Leave shared policies unchanged.
+**The rest of this installation procedure is for optical installs only.** Follow [CLI access](references/cli.md) to select one project and a public key, check Tailscale and prepare Python. Confirm the owner has web console access, a recovery plan and a funded Together account. Check that existing tailnet grants limit TCP 22 and 3284 to authorized devices. Leave shared policies unchanged.
 
 Save a private local ledger outside Git with project, run ID, inventory, quote, profile SHA-256, approval label, resource IDs and stages. Use `hcloud all list -o json` with the same explicit context as the helper. Record only IDs and ownership metadata. For disposable trials choose a unique `BRAIN_RUN` before quoting and prepare [cleanup](references/cli.md) first.
 

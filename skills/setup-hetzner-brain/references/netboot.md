@@ -1,156 +1,212 @@
 # Terraform network boot and recovery
 
-Terraform is the default for a fresh Helsinki CPX42 (`hel1`) with the [owner's Mac prerequisites](#fresh-purchase). It starts `debian-13` and boots verified Ubuntu 24.04.5 amd64 media. Use the [powered-off optical workflow](../SKILL.md#before-spending-on-an-optical-install) for inspection before first power-on, other supported x86 shapes or locations, or Linux/manual provisioning. Existing runs keep their original method through retirement.
+Run these steps on the owner's authorized Mac for a fresh Helsinki CPX42 (`hel1`). With keys and approvals ready, the skill can verify Goose Desktop without Terminal windows, a browser, manual screen checks or typing passwords. No background service unlocks the server.
+
+| Situation | Start here |
+| --- | --- |
+| New server | [Prepare once and review the plan](#fresh-purchase), then [run the installation](#disk-receipt-and-lost-acknowledgments). |
+| Interrupted purchase, setup or reboot | [Check the original run](#start-with-the-original-run) before any write. |
+| Inspection before first power-on, another supported x86 shape or location, Linux or manual provisioning | Choose the [optical route](../SKILL.md#before-spending-on-an-optical-install) before purchase. |
 
 ## Run the pinned launcher
 
-Use the installed skill's absolute path and the Python environment with the [console dependencies](cli.md). Set `RUN` to a persistent, owner-private directory outside Git. Keep its ledger and Terraform workspace through interruptions and reboots.
+Use the installed launcher's absolute path, the same [Python environment](cli.md) and the owner's account. Run one command at a time. Stop on errors. Disable tracing and recording. Never put secrets, sign-in links, console images or settings in chat, logs or the clipboard.
 
 ```bash
 NETBOOT=/absolute/path/to/setup-hetzner-brain/scripts/netboot_runtime.py
-brain() { python3 -IB "$NETBOOT" "$@"; }
+brain() {
+  python3 -IB "$NETBOOT" "$@"
+}
 ```
 
-For a fresh installation choose a new path for `RUN` and start with [the first plan](#fresh-purchase). For a previous attempt use [the original run](#start-with-the-original-run).
-
-For a new run the launcher reads the full commit in the trusted skill's `runtime.rev`. On resume it selects the original ledger's `runtime_rev`, including after a skill upgrade. It verifies the detached checkout before the cloud program receives credentials. A copied skill can use its private runtime cache or fetch the pin from the official repository. From a trusted checkout the equivalent entry point is `python3 -IB /absolute/path/to/repo/scripts/netboot.py`. An older clone in the current directory provides no authority.
-
-For offline use, pass `--checkout /absolute/path/to/clean/trusted/release` **before** the command. Its Git objects must contain the pinned commit. A changed checkout or unavailable pin requires a clean, verified release or access to the official pin. Preserve the owner's clone. When publishing a skill, keep the exact signed runtime commit reachable from a durable official ref.
-
-Each run is bound to the **exact API token used for its first plan**. Supply it through `HCLOUD_TOKEN` with `HCLOUD_CONTEXT` unset. Keep the token out of chat, command arguments, Terraform variables and Terminal prompts. For routine rotation, keep the original token available through verified retirement. If you have already issued a replacement, use the still-valid original for this run. Even a full-access replacement from the same project fails the ownership check for status, resume and destroy.
-
-If the original token was lost or revoked, preserve the private run directory, ledger, Terraform state and both encrypted recovery copies if issued. Have an authorized project administrator independently reconcile the recorded resource IDs against the live project before deciding how to recover or retire the machine. A new plan or edited ledger cannot establish ownership of this run. Existing resources can continue to incur charges.
+For a fresh run the launcher verifies the checkout pinned by `runtime.rev` using its private cache or the official repository. Offline, put `--checkout /absolute/path/to/clean/trusted/release` before the command. Preserve changed checkouts. Use a clean copy containing the pin. Keep published pins reachable from a durable official ref.
 
 ## Start with the original run
 
-Use [the pinned launcher](#run-the-pinned-launcher) with the original mode-0700 `RUN` directory and exact token. Run `brain status "$RUN"` before resuming. A pending receipt or timed-out purchase belongs to this run.
+Keep the original private `RUN` directory, ledger, Terraform state, age identity and both recovery files. **Never upgrade on resume.** The launcher uses the ledger's `runtime_rev`. Keep the first plan's **exact** `HCLOUD_TOKEN` with `HCLOUD_CONTEXT` unset through retirement. Even a same-project replacement fails ownership checks.
 
-**An existing ledger with a missing or invalid `runtime_rev` stops before cloud access.** Preserve the run directory, Terraform state and both encrypted copies. Restore the owner's original private ledger backup containing the full recorded revision for this same project, run and numeric server ID. Then run status again. If the run predates revision recording and no such backup exists, keep the files intact for a separate provenance review. A checkout, current skill pin, branch HEAD or visible VM cannot establish which revision created the run. Never fill that field from a candidate release or start another installation to recover the old one.
+Run `brain status "$RUN"`. Match project, run ID, numeric server, firewall, SSH key, both primary IP IDs and addresses against the record and live inventory. Status reconciles proven IDs. Stop on unresolved writes, unknown resources, changed attachments or missing proof. Never buy again, adopt by name or reinstall after a timeout.
 
-Check the reported project, run ID, numeric server, SSH key and firewall IDs, both primary IP IDs and addresses. Status reconciles proven live IDs to Terraform state. An unresolved write, unknown candidate, changed attachment, lost state without proof, or project mismatch requires investigation. Never retry a purchase on the strength of a name or a running server.
+| What you find | Next step |
+| --- | --- |
+| Token lost or revoked | Preserve all records. Have an authorized project administrator reconcile the IDs independently before recovery or retirement. Charges can continue. |
+| Missing or invalid `runtime_rev` | Restore the original ledger backup for this project, run and server. Otherwise stop for review. Never guess or edit the revision. |
+| Older run such as `5fb8729` or `c8df6c8` | Use the [original private prompts](#older-runs-and-manual-recovery). Keep `TS_AUTHKEY` and `TOGETHER_API_KEY` out of old helpers. |
+| Current install interrupted | Check [receipt evidence](#if-the-receipt-is-uncertain). Resume from the last proven step. Never repeat an uncertain submission. |
+| Previously verified guest | Follow [reboot and reconnect](#together-desktop-and-reboot) with its existing enrollment, pins and pairing. |
 
 ## Fresh purchase
 
-Use an authorized Mac for the private recovery window, an unrecorded Hetzner web console, Git, Python 3.10+, Terraform 1.16.2, the locked hcloud provider 1.72.0, a current hcloud with `hcloud api`, `age` and `age-keygen`. Install the [console Python dependencies](cli.md) in that same interpreter environment. Verify the owner controls the native age identity and the corresponding public recipient. Prepare an independent backup location accessible with the server off. Use a separate approved Ed25519 public key in an absolute `.pub` file. Confirm its signer is available with `ssh-add -T "$OWNER_PUB"` in the provisioning environment. Keep the private key with the owner.
+**Before spending**, check for nonempty variables without displaying values. Use the owner's trusted credential manager to supply the environment. Never inspect a Keychain, write to credential stores or pass secrets as arguments or Terraform variables. Guide the owner privately for missing keys.
 
-Check the signed-in Mac Tailscale peer, grants restricting TCP 22 and 3284 to authorized devices, Goose Desktop 1.50.1 and the owner's funded Together account. Leave shared policies unchanged. For a new pairing, open Desktop once and quit it.
+| Input | Where to get it and when to use it |
+| --- | --- |
+| `HCLOUD_TOKEN` | For one dedicated project [create a read/write token](https://docs.hetzner.com/cloud/api/getting-started/generating-api-token/). Required before planning through retirement. Unset `HCLOUD_CONTEXT`. A CLI context cannot authenticate Terraform. |
+| `TS_AUTHKEY` | For initial enrollment create a one-use [auth key](https://console.tailscale.com/admin/settings/keys) on the Mac's intended tailnet. Keep **Reusable off**. Select **Pre-approved** if device approval requires it and you have permission. Set **Ephemeral on** for disposable trials only. Leave it off for a lasting brain. |
+| `TOGETHER_API_KEY` | [Create a project key](https://api.together.ai/settings/projects/~current/api-keys) in the funded Together project. Use a [project API key](https://docs.together.ai/docs/administration/api-keys) (`tgp_v1_`). A one-hour project key is an option for short trials only. Never use an organization-management key (`tgo_v1_`), Tailscale key or Desktop pairing secret. |
 
-For a [disposable trial](#retire-a-disposable-trial), have the owner privately record only the original blank `externalGoosed` object in `~/Library/Application Support/Goose/settings.json` or note that the field is absent. Never copy the profile or a secret. Leave any existing pairing or nonblank backend intact.
+Use supplied keys directly. If the manager cannot supply a service key, have the owner prepare it before spending. With consent, leave its variable unset and use `--step enroll --ask-key` or `--step together --ask-key` at the matching step. One masked Mac dialog asks only for the missing key. Empty or malformed input, cancellation or timeout stops setup.
 
-Use [the pinned launcher](#run-the-pinned-launcher) and a new, empty `RUN` path. The first plan creates the directory with mode 0700. Set `PROJECT` to the name of the project selected by `HCLOUD_TOKEN`, `OWNER_PUB` and `AGE_IDENTITY` to the respective file paths and `AGE_RECIPIENT` to the matching public recipient.
+### Mac checklist
+
+- Check Git, Python 3.10+ with [console dependencies](cli.md), Terraform 1.16.2, locked hcloud provider 1.72.0, `hcloud api`, OpenSSH, `age` and `age-keygen`. Obtain authorization before installing anything.
+- Set `PROJECT` to the token's project name. Choose a new empty absolute `RUN` path outside Git. The first plan creates it with mode 0700. Use absolute paths for the files below.
+- Set `AGE_IDENTITY` to the owner's native age identity path. If missing on a new run, have the owner create it privately with `age-keygen -o "$AGE_IDENTITY"` and protect a separate copy. Use `age-keygen -y "$AGE_IDENTITY"` for the public `AGE_RECIPIENT`. Planning tests decryption.
+- Set `BACKUP` to a new absolute file path in a protected directory outside `RUN`, available with the brain off.
+- For `OWNER_PUB`, obtain a separate approved Ed25519 `.pub` file new to the project. Check `ssh-add -T "$OWNER_PUB"`. Have the owner enable a missing signer privately.
+- Confirm exclusive Hetzner console access, Mac Tailscale login and grants restricting TCP 22 and 3284 to authorized devices. Preserve shared policy.
+- For first pairing confirm Goose Desktop 1.50.1 in Applications has been initialized and quit. Require a blank external backend. Preserve existing choices. Pairing stores a secret locally. For [trials](#retire-a-disposable-trial), privately record the blank backend or absence, project inventory and tailnet IDs.
+
+### Review and apply
 
 ```bash
 brain plan "$RUN" --project "$PROJECT" --ssh-public-key "$OWNER_PUB" \
   --identity "$AGE_IDENTITY" --recipient "$AGE_RECIPIENT"
 ```
 
-Present the saved plan, project, run, shape, disk, location, gross monthly price including IPv4 and separate usage charges. Powered-off servers still incur charges. **Explain before purchase** that Terraform requests the deny-inbound firewall at creation. Debian starts immediately. The skill checks the applied firewall after boot, before disk confirmation. If the owner needs to inspect the firewall before power-on, stop here and choose optical before buying.
+Present the saved plan, project, run, hardware, disk, location, gross monthly price including IPv4 and separate usage charges. Powered-off servers still cost money. Terraform requests the deny-inbound firewall at creation. Debian 13 starts immediately and boots verified Ubuntu 24.04.5 amd64 media. The skill verifies the applied firewall after boot and before disk approval.
 
-Obtain explicit owner approval for this purchase before setting `PURCHASE_CODE` to the plan's printed code. The disk needs separate consent after recovery readback.
+Use the printed `PURCHASE_CODE` only with explicit approval for that unchanged quote. Honor approvals already given for the exact action. **Purchase and disk erasure need separate consent.**
 
 ```bash
 brain apply "$RUN" --approve "$PURCHASE_CODE"
 brain status "$RUN"
 ```
 
-After any interrupted apply go straight to [status and reconciliation](#start-with-the-original-run). Check the IDs, both addresses, one applied empty firewall and zero attached volumes before disk approval. Re-plan an existing run with `brain plan "$RUN"` only after reconciliation and review the new quote before authorizing it.
+On interruption [reconcile the same run](#start-with-the-original-run). Only after reconciliation, re-plan if needed with `brain plan "$RUN"` and get approval for any changed quote.
 
 ## Disk receipt and lost acknowledgments
 
-| Original run and observed evidence | Owner action |
-| --- | --- |
-| `created`, original installer recovery QR visible | Run `brain resume "$RUN" --step recover`. Select a separate encrypted backup file outside the run. In the private window compare the project, numeric ID, quoted machine, zero attached volumes, exact guest serial and bytes. After both saved ciphertexts decrypt and match this offer, have the owner explicitly approve erasing this disk. Require the matching acceptance QR (ACK). |
-| `receipt-pending`, identical original offer remains | Use the same recovery command, identity and original backup path. It verifies both independent files and the recorded offer fingerprint. Obtain fresh consent for the exact disk before a repeat receipt. Prior purchase or erase consent cannot authorize a new offer. |
-| `receipt-pending`, exact original acceptance QR visible | Use the same recovery command. It verifies both files and reconciles the matching ACK without another receipt. |
-| `receipt-pending`, ACK has expired or approval window closed | Recheck status. Preserve both original copies. If the installed guest has booted, follow the proof below. Only verified copies **and** independent proof from the same booted disk can advance this ambiguous outcome. If neither the original offer/ACK nor installed proof is available, stop. |
-| `disk-approved`, guest installing | Poll status on the same run. Wait for power-off. Never reload an installer or repeat erasure to hurry installation. |
-| Retired run or pending destruction | Keep recovery and installation stopped. Reconcile retirement with the original state. |
+For a current `created` run, check all IDs, both addresses, the applied empty firewall and zero attached volumes. Use the private console exclusively. Inspection reads the installer QR without accepting it.
 
-The existing `python3 scripts/mac_prompt.py recover-netboot RUN_DIR SERVER_ID` command checks the supplied numeric ID against the original ledger, selects that ledger's pinned runtime and runs the same reconciled recovery step.
+```bash
+brain resume "$RUN" --step inspect-disk
+```
+
+Check the JSON fields `project`, `run_id`, `server_id`, `disk_serial`, `disk_bytes` and `offer_sha256` against the intended purchase and disk. Inspection sends no receipt. Require explicit permission to erase **this exact disk**. For that unchanged offer set `OFFER_SHA256` to its full 64-character lowercase digest. Supply both options exactly once.
+
+```bash
+brain resume "$RUN" --step recover --backup "$BACKUP" --approve-disk "$OFFER_SHA256"
+```
+
+The helper saves, decrypts and compares both independent encrypted files, rechecks the live target and unchanged offer, then submits the receipt permitting erasure. Require the matching acceptance QR (ACK) and `disk-approved`. Poll `brain status "$RUN"` until installation powers off. Continue to [private unlock](#private-unlock-and-installed-proof).
+
+### If the receipt is uncertain
+
+Keep the original identity, run and backup path. On older runs use only interactive recovery. A matching binding, closed approval window or power change cannot settle `receipt-pending`.
+
+| Evidence | Safe action |
+| --- | --- |
+| Identical original offer still present | Recheck both files. Require fresh erase consent before repeating recovery on that exact offer. |
+| Matching original ACK | Use the [private recovery step](#older-runs-and-manual-recovery) to verify both files and reconcile without resending. Never authorize another erase for an ACK. |
+| ACK expired and guest installed | If off, use `--step power-on` on this run. Use [manual unlock](#older-runs-and-manual-recovery). If enrollment is needed, use private console sign-in. Require both verified copies and [independent proof of the same booted disk](#verify-the-guest). |
+| Changed offer, missing proof, expired window with no installed evidence, or uncertain screen | Stop. Preserve both copies. Never reload the installer or resend blindly. |
+| Destruction pending or completed | Keep installation stopped. Reconcile retirement with original state. |
 
 ## Private unlock and installed proof
 
-1. If the recorded server is off after disk confirmation or a pending receipt, use `brain resume "$RUN" --step power-on`, then `brain status "$RUN"`. Check the actual numeric server in the authenticated Hetzner web console.
-2. When the encrypted-root passphrase prompt for this installation appears, run `brain resume "$RUN" --step unlock`. The owner-only foreground window reopens and decrypts both copies and displays just the LUKS value. Type it at the recognized disk prompt. If console paste drops characters, enter it by hand. A shell, installer, login prompt, unknown screen or failed unlock calls for inspection. No unlock is sent automatically. Close the dedicated window after entry.
-3. If the brain still needs enrollment or first boot stopped, follow [first enrollment](#first-enrollment-and-http-403). If already enrolled with private SSH running, [verify the guest](#verify-the-guest).
+**With explicit permission for private unlock on this boot**, reserve the console exclusively and leave it untouched. Require observed power `off` on the same `disk-approved` or previously verified `unlock-required` run. Use its helper to power on.
 
-For a `brainadmin` login or sudo prompt on the verified server, use `brain resume "$RUN" --step admin-password` separately if needed. Save the generated password privately in the owner's password manager **before copying the Together key**. Close the display before the next command. Setup and new Desktop pairing can both ask for that password.
+```bash
+brain resume "$RUN" --step power-on
+brain status "$RUN"
+```
+
+Before submitting, wait for `running`. Require a fresh `unlock_console` value of `armed`. Never submit on `null` or `attempted`.
+
+```bash
+brain resume "$RUN" --step unlock-console
+```
+
+The helper requires two direct frames matching the exact supported Ubuntu 1280×800 `brain-crypt` prompt. It checks both recovery files and records `attempted` before typing once. A saved status or a screen alone cannot prove a hidden field is empty. Never automate after manual input, shared access, an interruption, a stale boot or an uncertain result. On an unfamiliar layout stop for [private recovery](#older-runs-and-manual-recovery). After a successful submission continue to enrollment or verify the existing guest. Only fresh guest proof confirms boot.
 
 ### First enrollment and HTTP 403
 
-At the **Tailscale sign-in QR**, run `brain resume "$RUN" --step enroll` on the Mac. It opens the console's current request in the default browser. Repeating it cannot generate a fresh request. The owner signs in with the Mac's active Tailscale account and approves only this new machine. Use a private browser window if the browser selects another account. Keep the URL, QR and console private.
+On a new, unpaired `disk-approved` server only, run the following steps individually. Keep the console exclusive. Each input step checks its expected prompt. Never use an input step to poll readiness.
 
-On a 403, wrong account or expired QR, keep the authenticated Hetzner console open. Check `brain status "$RUN"` against the original project and numeric server. **Stop** if identity is uncertain or this server has a previous pairing, verified endpoint, `tailnet_ip`, `ssh_pin` or `tls_pin`. Preserve those records and the pairing. A 403 alone never justifies logout.
+```bash
+brain resume "$RUN" --step enroll
+brain resume "$RUN" --step verify-guest
+brain resume "$RUN" --step together
+brain resume "$RUN" --step desktop
+```
 
-Use only the verified server's private Hetzner console for recovery, never SSH. Let a waiting sign-in time out. If setup reached the **empty** hidden Together prompt, press Enter there to [stop setup](console.md#private-mac-prompts). Finish any return-to-login prompt and log in as `brainadmin` if needed. Confirm you have a shell before typing commands.
+1. `enroll` checks the fresh JOIN QR for this run, server and disk. It encrypts `TS_AUTHKEY`, checks the unchanged request and submits once. Wait for the SSH QR. On interruption check enrollment privately before proceeding. Never automatically retry a key or switch to a browser.
+2. `verify-guest` reads the SSH QR from the same private console. It matches the exact online peer ID and IPv4, pins the Ed25519 fingerprint and verifies the guest on that boot before confirming the unchanged prompt. For a trial privately record the actual tailnet, device ID and address.
+3. `together` uses the checked administrator password over pinned SSH once first boot exits. It writes the project key only if missing. A configured provider or complete guest needs no new key. Require the setup, boot, private listener and certificate checks.
+4. `desktop` pairs the blank profile over verified connections, opens Goose and checks [the live pairing](#together-desktop-and-reboot). No routine step displays either password.
 
-Check `tailscale status --json` privately on both machines. Compare `BackendState` and `CurrentTailnet.MagicDNSSuffix`. For any mistaken enrollment, even on a permanent installation, privately record its tailnet, server `Self.ID` and assigned IPv4 **before logout**. Refer only that exact entry to its authorized administrator for removal after correction. Preserve the corrected enrollment. Keep raw output private. Leave the Mac, other devices, subscriptions and shared policies unchanged.
+### Wrong account or stalled enrollment
+
+On HTTP 403, a wrong account or expired QR, recheck project and numeric server with `brain status "$RUN"`. **Stop** on prior pairing, verified endpoint, `tailnet_ip`, `ssh_pin` or `tls_pin`. Preserve enrollment and pairing. A 403 alone never justifies logout.
+
+Use the authenticated server console only. Let sign-in finish or time out. Reach a verified shell before typing commands. Compare `BackendState` and `CurrentTailnet.MagicDNSSuffix` privately with `tailscale status --json` on both machines. Preserve other devices, subscriptions and policy.
 
 | Server state | Action |
 | --- | --- |
-| `Running` on the Mac's tailnet | Reuse the connection. |
-| `NeedsMachineAuth` on the Mac's tailnet | Have the authorized administrator check the exact pending device there. Wait for approval and `Running`. |
-| Unjoined, `NeedsLogin`, QR missing or expired | Let the old login and first boot finish. Resume first boot once as described below to request sign-in again. Use `enroll` when a QR appears. Skip logout. |
-| Confirmed wrong initial tailnet on this new server | Follow the correction below. |
-| Uncertain account, device or network | Stop and verify privately. |
+| `Running` on the correct tailnet | Reuse it. Continue with SSH proof. |
+| `NeedsMachineAuth` on the correct tailnet | Have the authorized administrator approve the exact device and wait for `Running`. |
+| Unjoined or `NeedsLogin`, request expired | Check whether the key was consumed. After confirming first boot stopped, restart it once below. Use a fresh one-use key only on a confirmed new JOIN with authorization. |
+| Confirmed wrong initial enrollment | Record the mistaken tailnet, server `Self.ID` and IPv4 privately before the correction below. Ask its authorized administrator to remove that exact entry after correction. Preserve the corrected device. |
+| Unknown first-boot, account, peer or key state | Stop. Reconcile privately before further input. |
 
-**Confirmed wrong initial tailnet only.** Require `systemctl is-active brain-setup.service` to report inactive or failed, no interactive first-boot or sign-in process, and no `/opt/brain-setup/.complete` or prior pairing. Stop on uncertainty.
+**Confirmed wrong initial tailnet only.** Require `systemctl is-active brain-setup.service` to report inactive or failed, no interactive first-boot or sign-in process, no `/opt/brain-setup/.complete` and no prior pairing. If the wrong network reached `Running`, check `systemctl is-active brain-ssh.service`. Only if active, run `sudo systemctl stop brain-ssh.service`. An absent or inactive unit is fine. Require `ss -Hltn 'sport = :22'` to succeed with no listeners. Stop on other states or errors.
 
-If the wrong network reached `Running`, SSH may still listen on its startup address. Check `systemctl is-active brain-ssh.service`. Only if active, run `sudo systemctl stop brain-ssh.service`. An absent or inactive unit is fine. Require `ss -Hltn 'sport = :22'` to succeed with **no listeners** before logout. Stop on any other state or error. Then run these commands in order in the same private console.
+In that verified private console only, correct the initial sign-in with owner authorization.
 
 ```bash
 sudo tailscale logout
 sudo tailscale up --hostname=ai-brain --ssh=false --qr --qr-format=large --timeout=10m --force-reauth
 ```
 
-While this new QR is displayed, run the Mac `enroll` step again. Have the owner select the Mac's active account. Wait for `tailscale up` to finish and confirm `Running` on the intended tailnet. Resume first boot once, then [verify the guest](#verify-the-guest).
+For explicit browser recovery on this release, unset `TS_AUTHKEY`, omit `--ask-key` and use `brain resume "$RUN" --step enroll --browser` on a known fresh JOIN or the actual sign-in QR. The owner selects the Mac's active account and approves only this machine. Wait for sign-in to finish and confirm `Running` on the correct tailnet. Older releases use plain `--step enroll` at the sign-in QR.
 
-**Resume stopped first boot.** Confirm `brain-setup.service` is inactive or failed, no sign-in or first-boot process remains and `/opt/brain-setup/.complete` is absent. Run `sudo bash /opt/brain-setup/scripts/first-boot.sh` once interactively in the private console. It requests sign-in if needed and starts private SSH once joined. Never run two copies.
+**Resume stopped first boot.** Require inactive or failed `brain-setup.service`, no active first-boot or sign-in process and no completion marker. Run `sudo bash /opt/brain-setup/scripts/first-boot.sh` once in the private console. Enroll only if needed. If a manually restarted script shows the SSH QR, let it expire and use [independent guest proof](#verify-the-guest). Never run two copies.
 
 ### Verify the guest
 
-If first boot is waiting at the **empty** hidden Together prompt, [exit it](console.md#private-mac-prompts) and wait for the service or interactive copy to stop. Log in as `brainadmin` in the original private console if needed. Use the separate `admin-password` step above at the login prompt. Confirm you have a shell on the verified server before typing commands.
+Require fresh proof of Ubuntu 24.04 x86-64, the `ai-brain` hostname, metadata and DMI server ID, installed run marker, current boot ID and private SSH listener. The helper checks storage and swap and traces the mounted root through LVM, encryption and partition to the approved disk serial and size.
 
-Compare `tailscale status --json` privately on both machines. Match the server's `Self.ID` and IPv4 to the `ID` and address of exactly one online `Peer` entry on the Mac. Get the IP and Ed25519 fingerprint from the server shell with `tailscale ip -4` and `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. Require `ss -Hltn 'sport = :22'` to show exactly one listener on that current IPv4 at port 22. For a trial, record this tailnet, machine ID and address privately. Set `BRAIN_IP` and `SSH_PIN` on the Mac. A changed pin, inaccessible agent key, missing backup or failed guest check blocks setup.
+After interrupted SSH confirmation, resume `--step verify-guest` only on the same boot with the unchanged prompt or original service inactive. **Changed boot?** Never send Return. Independently verify the original endpoint on the authenticated console and supply **both** options below. Preserve all pins.
+
+Privately match the server's `Self.ID` and IPv4 in `tailscale status --json` to exactly one online Mac peer. From the verified server shell take `BRAIN_IP` from `tailscale ip -4` and `SSH_PIN` from `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. Require `ss -Hltn 'sport = :22'` to show exactly one listener on this IPv4. Stop on any discrepancy.
 
 ```bash
 brain resume "$RUN" --step verify-guest --ip "$BRAIN_IP" --ssh-pin "$SSH_PIN"
 ```
 
-The helper uses strict host pinning and the approved owner key. It verifies Ubuntu 24.04 x86-64, ai-brain's private SSH listener, live instance metadata and DMI ID, installed run marker, mounted root's LVM → crypt → partition → disk chain, exact disk serial and size, and the installed storage/swap check. It records the boot ID after proof. The owner window and private local socket assume the owner's trusted OS account. Keep the run, identity and prompt private on that account.
-
 ## Together, Desktop and reboot
 
-After guest verification, enter the Together key only in the owner's hidden provider prompt. Keep the saved `brainadmin` password available for sudo and pairing.
+After a normal quit or reboot, start with [status](#start-with-the-original-run). For a powered-off server use [private unlock](#private-unlock-and-installed-proof). A restart outside that flow needs manual unlock if still locked. Match the original peer, IP and pins, then run `--step verify-guest`, `--step together` and `--step desktop`. A healthy completed guest needs neither service key. Never re-enroll, unpin or re-pair a verified machine.
 
-If the password was lost while setup or pairing waits for it, cancel at the waiting password prompt with Control-C. Finish any return prompt and wait for the launcher to exit. It holds `run.lock`. Check `brain status "$RUN"` and preserve any saved pairing. Use the [separate password display](#private-unlock-and-installed-proof), close it, then resume the interrupted step. Never run two launchers together.
+The current `desktop` step can reopen a quit app when the exact authenticated `externalGoosed` settings still match this run's `desktop_pairing_sha256`. A saved pairing without that record needs a good live connection first. Never launch over a running disconnected app or overwrite saved choices. Standalone `mac_desktop.py verify` is read-only. On a warning choose **Quit**. Check the original profile and service before resuming.
 
-```bash
-brain resume "$RUN" --step together
-brain resume "$RUN" --step desktop
-```
-
-The helper verifies the installed configuration, both private listeners and the server certificate. It pairs a blank external backend, preserves existing pairings, and checks the authorized peer, pinned TLS, authenticated ACP initialization, `/data/goose` and an active connection from Goose Desktop. A healthy socket alone cannot verify Desktop. On an external-backend warning choose **Quit**. After any failure check the original pairing and private service before sending. See [manual pairing and Linux checks](console.md).
-
-On an already proven installation, `verify-guest`, `together` and `desktop` start a fresh check. Use the stage and boot ID from `status` to see how far that attempt got.
-
-| Current stage | Evidence from the latest check |
+| Latest stage | Evidence |
 | --- | --- |
-| `recheck-pending` | The check started. The boot ID is empty until the guest and its storage pass. An interruption before SSH proof leaves this stage. |
-| `installed` | The guest and encrypted disk passed on the reported boot. A public Goose listener or changed TLS fingerprint leaves this stage. |
-| `setup-verified` | Setup, current boot, both private listeners and the saved TLS fingerprint passed. A rejected Desktop profile, failed ACP check or missing Desktop socket leaves this stage. |
-| `desktop-verified` | The same remote pairing passed the authenticated Desktop check and the Desktop process has an active socket to that brain. |
+| `recheck-pending` | Fresh proof started. Boot ID remains empty until the guest passes. |
+| `installed` | Current boot and encrypted disk verified. |
+| `setup-verified` | Same boot, installed configuration, private listeners on 22 and 3284 and TLS fingerprint verified. |
+| `desktop-verified` | Expected peer, saved fields, `/data/goose`, pinned TLS, authenticated ACP and a live Desktop socket to this brain verified. |
 
-The original `receipt-pending` installation keeps its receipt status until the ACK or independent installed proof resolves it. An observed power-off of a previously verified guest calls for unlock. After a failed Desktop check, preserve the pairing, restore the service or original external profile as indicated, and repeat `brain resume "$RUN" --step desktop`. Earlier pinned runtimes can retain historical stages after a failure. Require a fresh successful live verification before using chat.
+Require a fresh successful check before sending. Older stages can be historical. Local key checks cover syntax and purpose only. Configuration, ACP and Desktop connectivity cannot establish inference access, quota or billing. **Skip paid sends without separate, bounded approval.** One message can trigger multiple requests. Skip unenforceable limits and never retry automatically. For authorized tests verify recall in the same conversation after Desktop restart and brain reboot. Check [server history and model](console.md#together-checks).
 
-After a reboot, unlock once, re-run guest proof and reverify the same Desktop pairing. Status shows the last observed stage and boot ID. An observed power-off requires fresh proof.
+Before personal use, test restoring a separate encrypted data backup. Verify conversations and pairing. The two recovery files recover passwords only.
 
-Obtain separate, bounded billing approval before a synthetic chat or recall test. One message can trigger multiple requests. Skip sends if the limit cannot be enforced. Never retry automatically. Verify recall in the same conversation after restarting Desktop and after rebooting the brain. Check [server history and model](console.md#together-checks).
+## Older runs and manual recovery
 
-Before personal use, restore a separate encrypted backup and verify the conversation and pairing. The recovery files restore passwords. They cannot restore your data.
+Use these private owner actions for the original interactive releases or a recognized recovery case. Match the numeric server in its authenticated Hetzner console. Keep the owner's foreground windows private and close each after use.
+
+1. For interactive disk recovery use `brain resume "$RUN" --step recover` without options. Compare project, server, quote, zero volumes, serial and bytes. Select the independent backup for a new offer. Verify both copies before explicit erase approval and require the matching ACK. Follow [pending receipt rules](#if-the-receipt-is-uncertain).
+2. After confirmed shutdown use `--step power-on`. For unfamiliar layouts stop automation, recheck status, target and keyboard layout. Only at a recognized empty encrypted-root prompt use `--step unlock` to display the LUKS value privately and have the owner type it there. Resolve any partial input first. Stop on an installer, shell, unknown prompt or failed unlock. Never automatically retry.
+3. On older runs use `--step enroll` for browser sign-in at the actual Tailscale QR. At an **empty** hidden Together prompt [stop setup](console.md#private-mac-prompts), finish any return prompt and wait for exit. For a confirmed `brainadmin` login or sudo prompt only, `--step admin-password` displays the password privately. Either password display disarms automatic unlock.
+4. Follow [independent guest proof](#verify-the-guest). Older runs then use `--step together` and `--step desktop` with the owner's private sudo and hidden provider prompts as needed. Reopen an existing pairing privately. If a prompt blocks recovery, cancel with Control-C, finish any return prompt and let the launcher release `run.lock` before checking status.
+5. On the **current release only**, if manual provider setup is necessary on the verified guest, confirm first boot stopped and incomplete. Run `sudo bash /opt/brain-setup/scripts/first-boot.sh --manual` privately there. Use the hidden provider prompt. Recheck guest, setup and Desktop from the Mac.
 
 ## Retire a disposable trial
 
-1. Quit Goose Desktop. Have the owner match the recorded trial machine ID and address to the verified peer and run. Check that `externalGoosed.url` is `https://<trial IPv4>:3284` and `certFingerprint` matches the run's `tls_pin`. Only for this unchanged trial pairing, restore just `externalGoosed` to its recorded blank state or remove that field if originally absent. Disabling it leaves the secret behind. Privately recheck that the saved backend matches its original blank value or absence, the trial secret is gone and unrelated preferences are intact. Report only match or mismatch without printing settings. On ambiguity, a prior pairing or conflicting edits, leave settings untouched and flag for review. Continue authorized cloud cleanup.
-2. Preview `brain destroy "$RUN"`. Compare its complete resource and primary IP IDs to the original inventory, obtain separate deletion consent, then use `brain destroy "$RUN" --approve "$DESTROY_CODE"` and `brain status "$RUN"`. Verify the project returned to its initial inventory.
-3. On each affected tailnet, including a mistaken first enrollment, have an authorized administrator remove only the exact recorded trial device by ID and address and verify its absence. Report unresolved entries. Leave other devices and policies intact.
+Complete authorized cleanup even after failure or interruption. Keep all records through verification.
+
+1. Quit Desktop. Privately match the unchanged trial backend, peer ID, `https://<trial IPv4>:3284` and `certFingerprint` to this run and `tls_pin`. Restore **only** `externalGoosed` in `~/Library/Application Support/Goose/settings.json` to its original recorded blank object or absence. Verify the original state, removal of the trial secret and unchanged unrelated preferences without printing settings. On ambiguity or conflicting edits preserve settings and flag for review. Continue cloud cleanup.
+2. Before destruction, for an authorized online ephemeral trial with verified pins, request `sudo tailscale logout` **on that exact guest** over the trusted connection. Never log out the Mac or another machine. Continue authorized cloud teardown even if the guest is unreachable.
+3. Reconcile `brain status "$RUN"` and preview `brain destroy "$RUN"`. Match every resource and primary IP ID. With separate deletion authorization covering exactly these resources, use `brain destroy "$RUN" --approve "$DESTROY_CODE"` and recheck status. Independently compare live project inventory to the starting IDs, including both primary IPs, keys, firewall, backups, snapshots and volumes.
+4. Check the recorded device ID and address on every affected tailnet. Verify [ephemeral device removal](https://tailscale.com/docs/features/ephemeral-nodes) independently. Have the authorized administrator remove any remaining exact trial entries, including mistaken enrollments. Verify absence and report unresolved items. Leave other devices and policies alone.

@@ -1,6 +1,8 @@
 # Manual fallback and remote TLS verification
 
-Use [Autoinstall](autoinstall.md) first. For a keyed install use Mac verification below and section 5. Sections 1–4 are an opt-in fallback for the original manual path only. Never repeat an installation step on an existing system. The v1 path uses `~/personal-ai-setup` in place of `/opt/brain-setup`.
+For Terraform stay with [network boot and recovery](netboot.md), including on reboot. The Terminal and pairing steps here are for optical and manual installs.
+
+For optical setup use [Autoinstall](autoinstall.md) first. For a keyed install use Mac verification below and section 5. Sections 1–4 are an opt-in fallback for the original manual path only. Never repeat an installation step on an existing system. The v1 path uses `~/personal-ai-setup` in place of `/opt/brain-setup`.
 
 Guide the owner one checkpoint at a time. Use the Hetzner web console for the new server ID. Keep it open through verification. Commands here run **on the brain** as `brainadmin` unless marked runner. Stop on errors.
 
