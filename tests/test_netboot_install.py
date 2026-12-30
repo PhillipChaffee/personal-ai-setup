@@ -172,8 +172,10 @@ class FreshInstall(unittest.TestCase):
         self.replace(post.installer_console, "show_login", self.fail)
         self.replace(post.credentials, "ask", self.fail)
         self.elapsed = 0
-        self.replace(time, "sleep", self.pause)
-        self.replace(time, "monotonic", lambda: self.elapsed)
+        # Age and other subprocesses must use their own real wait times.
+        clock = SimpleNamespace(sleep=self.pause, monotonic=lambda: self.elapsed)
+        for module in (self.install, recovery, post, post.enrollment, post.installer_console):
+            self.replace(module, "time", clock)
 
     def fresh_input(self):
         reader, writer = os.pipe()
@@ -687,7 +689,7 @@ class FreshInstall(unittest.TestCase):
             if timeout and not ready[0]:
                 self.pause(timeout)
             return ready
-        self.replace(select, "select", poll)
+        self.replace(recovery, "select", SimpleNamespace(select=poll))
         with self.assertRaises(SystemExit):
             self.complete()
         self.assertEqual(self.events, ["ERASE"])
