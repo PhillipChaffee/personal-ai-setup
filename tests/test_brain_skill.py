@@ -351,12 +351,14 @@ class Delivery(SkillTest):
         self.assertEqual(code, 0, output)
         choices = re.search(r"--step \{([^}]+)\}", output)
         self.assertIsNotNone(choices, output)
-        for step in ("power-on", "unlock", "verify-guest", "together", "desktop",
+        for step in ("power-on", "unlock", "verify-guest", "together", "verify-server", "pairing",
                      "inspect-console", "inspect-disk", "unlock-console"):
             self.assertIn(step, choices[1].split(","))
+        self.assertNotIn("desktop", choices[1].split(","))
         for option in ("--ask-key", "--backup", "--approve-disk"):
             self.assertIn(option, output.split())
-        for command, options in (("plan", ["--through-desktop"]), ("apply", ["--backup", "--ask-keys", "--approve"])):
+        for command, options in (("plan", ["--through-server"]),
+                                 ("apply", ["--backup", "--ask-keys", "--approve", "--unlock-once"])):
             code, help_text = self.run_cli(sys.executable, "-IB", launcher, "--checkout", checkout,
                                            command, self.dir / "run", "--help")
             self.assertEqual(code, 0, help_text)
@@ -480,6 +482,20 @@ class Discovery(SkillTest):
             self.assertTrue((copy / ref.partition("#")[0]).is_file(), ref)
         code, out = self.run_cli(sys.executable, copy / "scripts/hetzner.py", "--help")
         self.assertEqual(code, 0, out)
+
+    def test_skill_keeps_desktop_apps_and_profiles_under_owner_control(self):
+        scripts = [*(SKILL / "scripts").glob("*.py"), *(ROOT / "scripts").glob("netboot*.py")]
+        for path in scripts:
+            with self.subTest(script=path.name):
+                source = path.read_text()
+                for forbidden in ("osascript", "System Events", "/usr/bin/open", "webbrowser.open",
+                                  "/Applications/Goose", "Application Support/Goose", "externalGoosed"):
+                    self.assertNotIn(forbidden, source)
+        guide = (SKILL / "references/netboot.md").read_text()
+        self.assertIn("--through-server", guide)
+        self.assertIn("--unlock-once", guide)
+        self.assertIn("Press Return", guide)
+        self.assertNotIn("--through-desktop", guide)
 
     def test_mac_pairing_uses_a_directory_on_the_remote_server(self):
         service = (ROOT / "scripts/vps/systemd/goose-serve.service").read_text()

@@ -2,11 +2,11 @@
 
 ## Provision from a Mac or Linux
 
-Check Python 3.10+, `hcloud version`, `hcloud api --help`, `ssh`, `ssh-keyscan`, `openssl` and Tailscale before installing anything. Use `tailscale status --json` privately to check BackendState is Running. Check Goose Desktop is available on the Mac. The Mac may be Apple silicon. Only the brain must be x86-64. FileVault is optional.
+Check Python 3.10+, `hcloud version`, `hcloud api --help`, `ssh`, `ssh-keyscan`, `openssl` and Tailscale before installing anything. Use `tailscale status --json` privately to check BackendState is Running. Goose Desktop is optional and stays under the owner's control. The Mac may be Apple silicon. Only the brain must be x86-64. FileVault is optional.
 
 Check the Python environment used by the launcher. The console needs `websockets>=15,<18`. Terraform and Mac QR enrollment also need `Pillow>=11` and `zxing-cpp>=3,<4`. With installation approval, use an isolated environment and `python3 -m pip install 'websockets>=15,<18' 'Pillow>=11' 'zxing-cpp>=3,<4'`. If authorized, install a missing CLI with `brew install hcloud` on the Mac.
 
-**For Terraform**, use [Fresh purchase](netboot.md#fresh-purchase). It requires `HCLOUD_TOKEN` with `HCLOUD_CONTEXT` unset. Follow that guide for credentials, enrollment, pairing and retirement.
+**For Terraform**, use [Fresh purchase](netboot.md#fresh-purchase). It requires `HCLOUD_TOKEN` with `HCLOUD_CONTEXT` unset. Follow that guide for credentials, enrollment, server verification and retirement.
 
 ## Optical CLI access
 
@@ -54,7 +54,7 @@ hcloud api --help
 
 ## Together on the brain
 
-Confirm billing and model availability in the [serverless catalog](https://docs.together.ai/docs/serverless/models) for `zai-org/GLM-5.3-Flash`. Use a project API key. The [Terraform route](netboot.md#fresh-purchase) uses the Mac environment or a masked dialog. For optical or manual setup use the hidden provider prompt.
+Confirm billing and model availability in the [serverless catalog](https://docs.together.ai/docs/serverless/models) for `zai-org/GLM-5.3-Flash`. Use a project API key. The [Terraform route](netboot.md#fresh-purchase) uses the Mac environment or a hidden prompt in the owner's terminal. For optical or manual setup use the hidden provider prompt.
 
 For an optional account check on encrypted Ubuntu, the owner can install the [official CLI](https://github.com/togethercomputer/together-py) in a dedicated environment. Run privately after the encrypted installation. Skip this if the project is already known.
 

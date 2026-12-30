@@ -1,10 +1,10 @@
 # Manual fallback and remote TLS verification
 
-For Terraform stay with [network boot and recovery](netboot.md), including on reboot. The Terminal and pairing steps here are for optical and manual installs.
+For Terraform use [network boot and recovery](netboot.md), including on reboot. The [manual pairing fields](#desktop-reconnect) below apply to all routes. Only the owner interacts with local applications.
 
 For optical setup use [Autoinstall](autoinstall.md) first. For a keyed install use Mac verification below and section 5. Sections 1–4 are an opt-in fallback for the original manual path only. Never repeat an installation step on an existing system. The v1 path uses `~/personal-ai-setup` in place of `/opt/brain-setup`.
 
-Guide the owner one checkpoint at a time. Use the Hetzner web console for the new server ID. Keep it open through verification. Commands here run **on the brain** as `brainadmin` unless marked runner. Stop on errors.
+Guide the owner one checkpoint at a time. Have them use the Hetzner web console for the numeric server ID. Commands here run **on the brain** as `brainadmin` unless marked for the Mac or runner. Stop on errors.
 
 ## Mac verification
 
@@ -21,15 +21,15 @@ Before entering Together credentials, require hostname ai-brain and port 22 on t
 
 To move from the web console to Mac Terminal, press Enter at the empty hidden Together prompt to stop setup. An empty-key error is expected. Wait for it to exit, including the final return-to-login prompt. Confirm the original setup has stopped and `systemctl is-active brain-setup` reports inactive or failed. Never start two copies.
 
-After verifying the hostname above, open a separate owner window from the skill directory. Run `python3 scripts/mac_prompt.py together "$BRAIN_IP" "$SSH_PIN"`. Use the Ubuntu administrator password at sudo and paste the Together key only at the hidden provider prompt. Press Return after the checks. The window closes automatically on success. If hidden, use Command-Tab to switch to Terminal. Check for a running copy before retrying.
+After verifying the hostname, the owner runs `python3 scripts/mac_prompt.py together "$BRAIN_IP" "$SSH_PIN"` from the skill directory in their existing private terminal. Use the Ubuntu administrator password at sudo. Enter the Together key only at the hidden provider prompt. Press Return after the checks. Verify that setup has exited before retrying.
 
-If Terminal automation is unavailable, the owner can run this directly in a private Terminal instead.
+The owner may also use the following pinned SSH command directly in the same terminal.
 
 ```bash
 python3 scripts/mac_ssh.py --tty "$BRAIN_IP" "$SSH_PIN" 'sudo bash /opt/brain-setup/scripts/first-boot.sh'
 ```
 
-### Pair automatically on Mac
+### Verify the optical server
 
 After Together setup require **Goose server checks passed**. Check both services separately over pinned SSH. Compare the certificate fingerprint printed by the server with section 5 on the Mac. Recover the server fingerprint privately with `sudo bash /opt/brain-setup/scripts/check-brain.sh` if needed. No model request is required.
 
@@ -39,29 +39,27 @@ python3 scripts/mac_ssh.py "$BRAIN_IP" "$SSH_PIN" 'systemctl is-active --quiet b
 
 Require only the verified Tailscale IPv4 on ports 22 and 3284. Check both ports from outside via public IPv4 and IPv6. Keep the firewall and tailnet policy unchanged.
 
-For Desktop 1.50.1 in /Applications, initialize Desktop once and quit it. Explain that pairing stores the secret in the owner's local Goose settings. Use the skill's **connect** command for a blank external backend only. It opens a private Terminal, uses the Ubuntu password for sudo over pinned SSH, and checks the retrieved key on the pinned TLS connection before updating the settings. The helper preserves other preferences and opens Desktop. Check for a saved pairing before retrying an interrupted launch. The Together key stays on the server.
-
-For an existing matching pairing skip connect and run **verify**. A different pairing belongs to the owner. Explain the conflict and get their decision before replacing it. Neither command needs the owner to paste a key into chat.
+A successful `check-brain.sh` means the server accepted authenticated ACP and rejected a wrong key. Its Desktop wording refers to the protocol. Leave the app unopened and report only verified server checks.
 
 ### Manual pairing
 
-For a separate pairing window, only the owner runs `python3 scripts/mac_prompt.py pair "$BRAIN_IP" "$SSH_PIN"`. Give the owner one step at a time.
+Give these steps to the owner only on request. The owner configures Goose and launches it themselves. Never read or write their profile, automate a window, or capture the pairing output.
 
-1. In Terminal, press Return at **Owner only**. At sudo, use your Ubuntu password.
-2. Copy the 64 letters and digits that appear. In Goose Desktop, paste them into **Secret Key**. The server generated this key during setup. The Together API key stays on the server.
-3. Return to Terminal and press Return to close the private window.
+- **Current Terraform run.** In a private terminal, the owner uses [the original launcher](netboot.md#server-verification-and-reboot) to run `brain resume "$RUN" --step pairing`. Check the server ID, type `SHOW <server ID>` with the actual number, and read the four fields.
+- **Optical install with verified Mac SSH.** The owner runs `python3 scripts/mac_prompt.py pair "$BRAIN_IP" "$SSH_PIN"` in that private terminal. Press Return at **Owner only**, then use the Ubuntu password at sudo.
+- **Console-only install.** Use the private login on the verified guest. Only the owner may display the value from `/etc/personal-ai/pairing.env`. Never send it through chat.
 
-As a manual fallback, only the owner runs `python3 scripts/mac_ssh.py --tty "$BRAIN_IP" "$SSH_PIN" 'sudo cut -d= -f2- /etc/personal-ai/pairing.env'` in private. Close the window after copying the key into Desktop. Keep credentials out of command arguments, chat, recordings and logs.
+Save the 64-character **Secret Key** privately and press Return to clear the launcher display. This key authenticates the app to the server. The Together key is a separate credential that stays on the server.
 
 ### Desktop reconnect
 
-In **Settings → Agent → External Backend (ACP)** enable **Use external backend**.
+Owner instructions for Goose Desktop 1.50.1 follow. In **Settings → Agent → External Backend (ACP)** enable **Use external backend**.
 
 | Desktop field | Value |
 | --- | --- |
 | Backend Base URL | `https://<Tailscale IPv4>:3284` without `/acp` |
 | Remote Working Directory (optional) | `/data/goose` on the brain |
-| Secret Key | The 64 characters from the owner-only pairing window |
+| Secret Key | The 64 characters from the private pairing display |
 | Certificate Fingerprint | The verified Goose TLS SHA-256 value with colons |
 
 Click outside each field to save. Restart Desktop after saving. A blank remote directory sends a Mac path to Linux and can cause **Invalid directory path**. Set the directory above before opening a new chat. Quit Desktop before rebooting the server. Reopen it after unlock and a matching Mac TLS check.
@@ -70,9 +68,7 @@ On Desktop 1.50.1, choose **Quit** if the external backend is unreachable. **Dis
 
 ### Before sending and after reconnecting
 
-On Mac 1.50.1 run `python3 scripts/mac_desktop.py verify "$BRAIN_IP" "$FINGERPRINT"`. It checks the saved fields and current peer, pins TLS before sending the pairing key, requests ACP initialization without inference, and requires an established connection from the installed app to this exact address. Keep a new chat window open. This proves connectivity. Confirm actual routing from the session history after an approved send.
-
-For a different version verify those checks manually. Compare the peer, settings and certificate with the ledger. Require successful server authentication checks and an established Goose connection to that exact IP and port using `lsof -nP -a -iTCP@"$BRAIN_IP":3284 -sTCP:ESTABLISHED`. If any check is inconclusive, leave the chat unsent.
+The owner can check the fields and confirm the connection privately with `lsof -nP -a -iTCP@"$BRAIN_IP":3284 -sTCP:ESTABLISHED`. Look for a Goose connection to the verified private address. If any check is inconclusive, leave chat unsent. The setup skill stops at the server. Confirm actual routing from session history only after a separately approved message.
 
 | Symptom | Recovery in order |
 | --- | --- |

@@ -1,20 +1,71 @@
 # Ubuntu installation and recovery
 
+## Before spending on an optical install
+
+**Optical installations only.** Follow [CLI access](cli.md) to select one project and a public key, check Tailscale and prepare Python. Confirm the owner has web console access, a recovery plan and a funded Together account. Check that existing tailnet grants limit TCP 22 and 3284 to authorized devices. Leave shared policies unchanged.
+
+Save a private local ledger outside Git with project, run ID, inventory, quote, profile SHA-256, approval label, resource IDs and stages. Use `hcloud all list -o json` with the same explicit context as the helper. Record only IDs and ownership metadata. For disposable trials choose a unique `BRAIN_RUN` before quoting and prepare [cleanup](cli.md) first.
+
+| State | Next action |
+| --- | --- |
+| New project, no prior attempt | Quote below. |
+| Timeout or interrupted purchase | Reconcile server, firewall and primary IP IDs and `brain-install` labels. Run `python3 scripts/hetzner.py status "$SERVER_ID"`. Never blindly retry. |
+| Matching unused firewall only | Confirm the failed request settled, reconfirm purchase and supply its verified numeric `--firewall-id` to create. |
+| Approved server still off before first boot | Follow [interrupted provisioning](#interrupted-provisioning). |
+| Fresh live ISO at language menu | Use load below. |
+| Disk writes started or Ubuntu installed | [Resume](#resume-after-an-interruption). Never restart installation. |
+| Uncertain identity, extra storage, unexpected rules or data | Stop and investigate. |
+
+## Quote and create
+
+Choose live catalog names for TYPE and LOCATION and the numeric public Ubuntu Server 24.04 amd64 ISO_ID. Use one shell environment throughout.
+
+```bash
+hcloud server-type list
+hcloud iso list --type public --architecture x86
+python3 scripts/hetzner.py quote "$TYPE" "$LOCATION" "$ISO_ID"
+```
+
+Present the project, hardware, disk, location, ISO, gross pricing including IPv4 and separately billed usage. Powered-off servers still incur charges. **Wait for explicit purchase approval within the quoted scope.** The printed code identifies the quote. It grants no consent. Set APPROVAL to that code after approval. Requote on changes.
+
+```bash
+python3 scripts/hetzner.py create "$TYPE" "$LOCATION" "$ISO_ID" "$APPROVAL"
+```
+
+Save IDs immediately. Compare live inventory with the ledger, including both primary IPs, backups and volumes. Status alone cannot prove first boot. Verify one applied empty firewall and the approved ISO. The helper boots only after checking the powered-off target.
+
+## Load and install
+
+On the identified fresh server, allow the ISO to reach the language menu. Follow [Ubuntu installation](#fresh-v2-server) and run the guarded loader before any disk writes.
+
+```bash
+python3 scripts/hetzner.py load "$SERVER_ID" "$ISO_ID" "$APPROVAL" --fresh
+```
+
+Confirm guided storage appears. Hand the console to the owner for LUKS, review of the exact disk and erase confirmation. For identity, use [private Mac entry](#private-mac-entry) at the first empty password field. Only eject after Ubuntu reports successful installation and asks to remove media.
+
+```bash
+python3 scripts/hetzner.py eject "$SERVER_ID" "$ISO_ID" "$APPROVAL" --installed
+python3 scripts/hetzner.py status "$SERVER_ID"
+```
+
+Have the owner unlock the disk. Use [enrollment](#private-mac-entry) to show the sign-in link privately. The owner opens it. Follow [Mac verification](console.md) for SSH, Together, private listeners and TLS.
+
 ## Fresh v2 server
 
 The [Ubuntu installer](https://canonical-subiquity.readthedocs-hosted.com/en/latest/tutorial/providing-autoinstall.html) checks /autoinstall.yaml before cloud-config. The live ISO may select [NoCloud](https://docs.cloud-init.io/en/latest/reference/datasources/nocloud.html), which expects user-data and meta-data. Hetzner supplies a different metadata path. Delivery alone does not prove the installer read the profile.
 
-1. Match the ledger, server ID, applied firewall and installer. Wait for the language menu on a **fresh, untouched** ISO. Run the skill's load command. It uses hcloud's temporary secure WebSocket console, recognizes the Ubuntu 24.04.3 1280×800 language screen, presses F2, checks for the installer shell, retrieves the metadata inside the VM, checks SHA-256 against the locally generated profile, then copies it to /autoinstall.yaml and restarts Subiquity. No public hosting, installer SSH or boot argument needed. The initial load message only confirms submission. Verify **Guided storage configuration** privately or rerun load before any disk edits to recognize that screen without sending input. For any other screen stop the loader. See interrupted provisioning below for an F2 shell.
+1. Match the ledger, server ID, applied firewall and installer. Wait for the language menu on a **fresh, untouched** ISO. Run the [load command](#load-and-install). It uses hcloud's temporary secure WebSocket console, recognizes the Ubuntu 24.04.3 1280×800 language screen, presses F2, checks for the installer shell, retrieves the metadata inside the VM, checks SHA-256 against the locally generated profile, then copies it to /autoinstall.yaml and restarts Subiquity. No public hosting, installer SSH or boot argument needed. The initial load message only confirms submission. Verify **Guided storage configuration** privately or rerun load before any disk edits to recognize that screen without sending input. For any other screen stop the loader. See interrupted provisioning below for an F2 shell.
 
    For a different ISO or display, use F2 at the verified language menu only. In the private installer shell run `curl -qfsS --noproxy '*' -m 10 -o /tmp/profile http://169.254.169.254/hetzner/v1/userdata` and `sha256sum /tmp/profile`. Require an exact match to the saved quote. Check /autoinstall.yaml is absent and no writes have begun before `cp -i /tmp/profile /autoinstall.yaml && snap restart subiquity`. Never overwrite an existing file. Confirm guided storage before continuing.
 2. Confirm the **new, empty built-in disk** matches the approved server and capacity. Reject extra disks or unexpected data. Have the owner choose the whole disk, LVM and **Encrypt the LVM group with LUKS**. Verify `/` is inside LUKS before approving the erase. Small boot partitions remain outside. The owner enters a private passphrase and stores a recovery copy off-server.
 3. On the identity screen set hostname `ai-brain` and create the administrator `brainadmin`. Use [private Mac entry](#private-mac-entry) below or have the owner type directly into Ubuntu. Keep the web console available for recovery. The keyed install restricts OpenSSH to brainadmin over Tailscale.
-4. Ubuntu checks the target's encrypted backing and installs the packaged files into `/opt/brain-setup`. Wait for installation success. Select **Reboot Now** and wait for the remove-media prompt. Then use the guarded ejection step in [the skill](../SKILL.md). The owner finishes the reboot and unlocks the disk.
+4. Ubuntu checks the target's encrypted backing and installs the packaged files into `/opt/brain-setup`. Wait for installation success. Select **Reboot Now** and wait for the remove-media prompt. Then use the [guarded ejection step](#load-and-install). The owner finishes the reboot and unlocks the disk.
 5. Wait for Tailscale sign-in and use the Mac enrollment command below or open the displayed link privately. Approve only the expected device. Use [private Mac prompts](console.md#private-mac-prompts) for Together or type directly at the hidden prompt. Wait for the private URL, SHA-256 fingerprint and **Goose server checks passed**. Never paste keys, sign-in links or screenshots into chat. Press Enter to return to login.
 
 ### Private Mac entry
 
-Use the same project and ledger as the purchase. Before SSH is available these commands use the identified server's private Hetzner console. Use the Mac prompt launcher below for a dedicated window. It closes only its own single idle tab after success. On error, read the message before pressing Return. If macOS hides the prompt, switch to Terminal with Command-Tab. Check the existing prompt before retrying. Never record or inspect that window. Keep API tokens out of launchers.
+Use the same project and ledger as the purchase. Give the owner the command for their existing private foreground terminal. It reads the identified server's private Hetzner console over the console protocol. Keep all terminal streams attached, with tracing and recording disabled. Never open or inspect a local app.
 
 **At Profile configuration** on Ubuntu Server 24.04.3 with US keyboard and English defaults, use `brain` for Your name, `ai-brain` for the server and `brainadmin` for the username. Tab to the first empty password field. Leave both password fields empty. Stop other console input. With token-only provisioning use the manual private command below. With the same named HCLOUD_CONTEXT, run from the skill directory
 
@@ -22,7 +73,7 @@ Use the same project and ledger as the purchase. Before SSH is available these c
 python3 scripts/mac_prompt.py identity "$SERVER_ID" "$ISO_ID" "$APPROVAL"
 ```
 
-If Terminal automation is unavailable, the owner can run `python3 scripts/hetzner.py identity "$SERVER_ID" "$ISO_ID" "$APPROVAL"` privately in their own configured terminal instead. Use one method only.
+For token-only access the owner runs `python3 scripts/hetzner.py identity "$SERVER_ID" "$ISO_ID" "$APPROVAL"` in the same private environment. Choose one method.
 
 The owner enters the new Ubuntu password twice at hidden Mac prompts. Use a unique password manager value of 12–64 printable ASCII characters without spaces. Keep this for sudo. The helper checks the expected screen before prompting and again before sending keystrokes. Verify Ubuntu proceeds. If interrupted, inspect the private screen before doing anything else. Never send credentials to an uncertain screen. Use manual typing for other layouts. Web console paste can drop or change input.
 
@@ -32,7 +83,7 @@ The owner enters the new Ubuntu password twice at hidden Mac prompts. Use a uniq
 python3 scripts/hetzner.py enroll "$SERVER_ID" "$APPROVAL"
 ```
 
-The helper reads one code in memory and opens the validated Tailscale login page in the default browser. The owner checks the account and device before approving. The browser may retain history. If decoding fails, use the private web console. Confirm the resulting peer and SSH fingerprint independently. Never forward the URL, code or console image.
+The helper reads the verified sign-in QR code on the remote console. It shows the link in the owner's foreground terminal. The owner opens it privately, checks the account and device before approval and presses Return to clear the link. If decoding fails, the owner can use the private web console. Verify the peer and SSH fingerprint independently. Keep the URL, code and console image out of chat.
 
 ## Interrupted provisioning
 
